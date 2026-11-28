@@ -83,6 +83,16 @@ func (b darwinBackend) OpenChild(cfg Config, root toolkit.Widget, onClose func()
 
 func (c darwinChild) Raise() error { return cocoaErr(c.Window.Raise()) }
 
+// SetContentSize implements ContentSizer for a secondary window.
+func (c darwinChild) SetContentSize(w, h int) error {
+	return cocoaErr(c.Window.SetContentSize(w, h))
+}
+
+// SetContentSize implements ContentSizer.
+func (b darwinBackend) SetContentSize(w, h int) error {
+	return cocoaErr(b.Window.SetContentSize(w, h))
+}
+
 // darwinBackend is the Cocoa window wearing this package's public vocabulary.
 // The back-end lives in an internal package that THIS one imports, so it cannot
 // name Appearance without a cycle; it reports primitive values and the wrapper
@@ -183,4 +193,6 @@ var (
 	_ MenuBar          = darwinBackend{}
 	_ Windows          = darwinBackend{}
 	_ Child            = darwinChild{}
+	_ ContentSizer     = darwinBackend{}
+	_ ContentSizer     = darwinChild{}
 )

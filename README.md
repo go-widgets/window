@@ -416,6 +416,13 @@ own COOP/COEP `cmd/serve`) lives in `test/`, in two tiers:
   closes its children. Implemented by the Cocoa, GTK4 (`GO_WIDGETS_GTK=1`) and
   Win32 back-ends; X11, Wayland, wasmbox and Android answer
   `window.ErrNotSupported`. `cmd/childdemo` shows it.
+- `window.SetContentSize(target, w, h)` — the `ContentSizer` capability: resize
+  an open window's content area, in **logical points** (the unit of
+  `Config.Width`/`Height`), keeping its top-left corner fixed; the handler sees
+  it as a normal `Resize`. It lets a window fit its content as the content
+  changes. Implemented by Cocoa (main window and children); the other
+  back-ends answer `window.ErrNotSupported`, so callers fall back to the
+  opening size.
 - `window.Show(b)`, `window.Hide(b)`, `window.Raise(b)` — the `Visibility`
   capability: take an open window off the screen **without closing it** (`Run`
   keeps running and the widget tree keeps its state), put it back, and bring it
