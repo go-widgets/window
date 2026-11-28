@@ -43,6 +43,7 @@ func visibilityMethods() []objc.MethodDef {
 		{Cmd: selShowNow, Fn: viewShowNow},
 		{Cmd: selHideNow, Fn: viewHideNow},
 		{Cmd: selRaiseNow, Fn: viewRaiseNow},
+		{Cmd: selSetContentSizeNow, Fn: viewSetContentSizeNow},
 	}, dialogMethods()...)
 }
 

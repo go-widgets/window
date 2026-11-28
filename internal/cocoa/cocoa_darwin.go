@@ -246,6 +246,9 @@ type Window struct {
 	// own, and Show/Hide/Raise ask before they queue anything. Set by both
 	// close paths, the user's and Close's.
 	gone atomic.Bool
+	// wantSize is the content size SetContentSize last asked for, packed by
+	// packSize; the main-thread half takes it. Zero is "nothing pending".
+	wantSize atomic.Uint64
 }
 
 // renderScaleOverride, when > 0, forces the framebuffer render scale (framebuffer
