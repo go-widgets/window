@@ -18,7 +18,7 @@ require (
 	github.com/go-widgets/gpupainter v0.4.0
 	github.com/go-widgets/painter v0.22.0
 	github.com/go-widgets/textinput v0.1.1
-	github.com/go-widgets/toolkit v0.423.0
+	github.com/go-widgets/toolkit v0.433.1
 	github.com/go-widgets/tray v0.18.1
 	github.com/go-widgets/webcanvas v0.17.1
 	github.com/godbus/dbus/v5 v5.2.4
@@ -28,7 +28,7 @@ require (
 require (
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
 	github.com/go-crdt/crdt v0.59.0 // indirect
-	github.com/go-gfx/gfx v0.44.0 // indirect
+	github.com/go-gfx/gfx v0.45.0 // indirect
 	github.com/go-gfx/vulkan v0.3.0 // indirect
 	github.com/go-images/images v0.3.0 // indirect
 	github.com/go-mswin/d3d11 v0.3.0 // indirect
