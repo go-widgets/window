@@ -18,7 +18,7 @@ require (
 	github.com/go-widgets/gpupainter v0.4.0
 	github.com/go-widgets/painter v0.22.0
 	github.com/go-widgets/textinput v0.1.1
-	github.com/go-widgets/toolkit v0.433.1
+	github.com/go-widgets/toolkit v0.437.0
 	github.com/go-widgets/tray v0.18.1
 	github.com/go-widgets/webcanvas v0.17.1
 	github.com/godbus/dbus/v5 v5.2.4
