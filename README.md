@@ -504,9 +504,12 @@ poll in its `SetBounds` and report it.) X11, Wayland and GTK4 are not told of a
 switch, so an idle application draws no frame: poll on a timer, then invalidate
 what changes and `Repaint`.
 
-A portal that does not answer never holds the caller for more than about 200 ms,
-and not again on later polls: `Appearance()` returns the last reading, or
-`Unknown` without one, and picks the answer up once the portal gives it.
+A portal that is slow or does not answer holds the caller for about 200 ms
+once, not again on later polls: `Appearance()` returns the last reading, or
+`Unknown` without one, and picks an answer up at the poll after it arrives.
+A setting the portal fails to reply for keeps its last value. An accent outside
+the 0..1 range counts as unset. The settings are read with `ReadOne`, or with
+`Read` on portals that predate it.
 
 The web back-ends have no accent colour and no system font, and child windows do
 not implement it. The capability reports the mode; it does not restyle

@@ -62,6 +62,15 @@ func TestAppearanceRedrawsIdleHostRoot(t *testing.T) {
 	if posted != before+1 {
 		t.Errorf("the switch committed %d frames, want 1", posted-before)
 	}
+	// So does a later welcome stating another mode, and only another one.
+	for range 2 {
+		c.dispatch(js.ValueOf(map[string]any{
+			"type": KindWelcome, "window_id": 1, "color_scheme": "light",
+		}))
+	}
+	if posted != before+2 {
+		t.Errorf("two welcomes committed %d frames, want 1", posted-before-1)
+	}
 }
 
 // A compositor can still send after `closed` or after Close: through the port,

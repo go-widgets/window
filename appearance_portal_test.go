@@ -9,6 +9,8 @@ package window
 import (
 	"context"
 	"errors"
+	"math"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,11 +24,18 @@ type fakePortal struct {
 	values map[string]interface{}
 	err    error
 	calls  int
+	// noReadOne is what a ReadOne call is refused with, when set.
+	noReadOne dbus.Error
 }
 
 func (f *fakePortal) CallWithContext(_ context.Context, method string, _ dbus.Flags, args ...interface{}) *dbus.Call {
 	f.calls++
 	c := &dbus.Call{Method: method}
+	readOne := strings.HasSuffix(method, ".ReadOne")
+	if readOne && f.noReadOne.Name != "" {
+		c.Err = f.noReadOne
+		return c
+	}
 	if f.err != nil {
 		c.Err = f.err
 		return c
@@ -37,10 +46,14 @@ func (f *fakePortal) CallWithContext(_ context.Context, method string, _ dbus.Fl
 		c.Err = errors.New("no such key")
 		return c
 	}
-	// The portal wraps the setting's own variant in the method's variant, which
-	// is the detail that makes a single unwrap return a variant where a value
-	// was expected.
-	c.Body = []interface{}{dbus.MakeVariant(dbus.MakeVariant(v))}
+	// Read wraps the setting's own variant in the method's variant, which is
+	// the detail that makes a single unwrap return a variant where a value was
+	// expected. ReadOne does not.
+	if readOne {
+		c.Body = []interface{}{dbus.MakeVariant(v)}
+	} else {
+		c.Body = []interface{}{dbus.MakeVariant(dbus.MakeVariant(v))}
+	}
 	return c
 }
 
@@ -83,7 +96,7 @@ func TestReadAppearanceColourScheme(t *testing.T) {
 		if tc.scheme != nil {
 			values[keyColorScheme] = tc.scheme
 		}
-		ap := appearanceFrom(context.Background(), &fakePortal{values: values})
+		ap := appearanceFrom(context.Background(), &fakePortal{values: values}).ap
 		if ap.Dark != tc.dark || ap.Unknown != tc.unknown {
 			t.Errorf("color-scheme %#v gave Dark=%v Unknown=%v, want %v %v",
 				tc.scheme, ap.Dark, ap.Unknown, tc.dark, tc.unknown)
@@ -99,7 +112,7 @@ func TestReadAppearanceAccent(t *testing.T) {
 		keyAccentColour: []interface{}{1.0, 0.5, 0.0},
 	}}
 	ctx := context.Background()
-	ap := appearanceFrom(ctx, withAccent)
+	ap := appearanceFrom(ctx, withAccent).ap
 	if !ap.HasAccent {
 		t.Fatal("an accent was reported as absent")
 	}
@@ -108,7 +121,7 @@ func TestReadAppearanceAccent(t *testing.T) {
 	}
 
 	none := &fakePortal{values: map[string]interface{}{}}
-	if appearanceFrom(ctx, none).HasAccent {
+	if appearanceFrom(ctx, none).ap.HasAccent {
 		t.Error("no accent setting was reported as having one")
 	}
 
@@ -116,14 +129,49 @@ func TestReadAppearanceAccent(t *testing.T) {
 	wrong := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, "green", 0.0},
 	}}
-	if appearanceFrom(ctx, wrong).HasAccent {
+	if appearanceFrom(ctx, wrong).ap.HasAccent {
 		t.Error("a malformed accent was accepted")
 	}
 	short := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, 0.5},
 	}}
-	if appearanceFrom(ctx, short).HasAccent {
+	if appearanceFrom(ctx, short).ap.HasAccent {
 		t.Error("a two-component accent was accepted")
+	}
+
+	// Out of range is unset, as the portal's specification says.
+	for _, bad := range []float64{-0.001, 1.004, math.NaN(), math.Inf(1)} {
+		for i := range 3 {
+			rgb := []interface{}{0.0, 0.5, 1.0}
+			rgb[i] = bad
+			if c, ok := accentColour(rgb); ok {
+				t.Errorf("component %d = %v gave the accent %v", i, bad, c)
+			}
+		}
+	}
+	if _, ok := accentColour("orange"); ok {
+		t.Error("a string was accepted as an accent")
+	}
+}
+
+// A portal too old for ReadOne is read with Read; any other refusal is final.
+func TestPortalReadFallsBackToRead(t *testing.T) {
+	ctx := context.Background()
+	old := &fakePortal{
+		values:    map[string]interface{}{keyColorScheme: uint32(2)},
+		noReadOne: dbus.Error{Name: errUnknownMethod},
+	}
+	got, ok := portalRead(ctx, old, appearanceNS, keyColorScheme)
+	if n, _ := got.Value().(uint32); !ok || n != 2 || old.calls != 2 {
+		t.Errorf("an old portal gave %#v, %v after %d calls", got.Value(), ok, old.calls)
+	}
+
+	refusing := &fakePortal{
+		values:    old.values,
+		noReadOne: dbus.Error{Name: "org.freedesktop.portal.Error.NotFound"},
+	}
+	if _, ok := portalRead(ctx, refusing, appearanceNS, keyColorScheme); ok || refusing.calls != 1 {
+		t.Errorf("a refusal was read %v after %d calls", ok, refusing.calls)
 	}
 }
 
@@ -131,18 +179,18 @@ func TestReadAppearanceAccent(t *testing.T) {
 // round trips a second for something a user changes once an hour.
 func TestAppearanceIsCached(t *testing.T) {
 	w := &Window{}
-	w.portal.tried = true // no bus: every read returns the empty appearance
-	first := w.Appearance()
-	if !w.portal.at.IsZero() && time.Since(w.portal.at) > time.Second {
-		t.Fatal("the reading was not stamped")
-	}
-	w.portal.cached = Appearance{Dark: true} // only a cache hit can return this
+	portal := &fakePortal{values: map[string]interface{}{keyColorScheme: uint32(1)}}
+	w.portal.bus = stubBus{portal: portal}
 	if got := w.Appearance(); !got.Dark {
+		t.Fatalf("first reading %+v", got)
+	}
+	calls := portal.calls
+	portal.values[keyColorScheme] = uint32(2)
+	if got := w.Appearance(); !got.Dark || portal.calls != calls {
 		t.Error("a second read within the window went back to the portal")
 	}
-	_ = first
 
-	// Past the window, it reads again -- and gets the real (empty) answer.
+	// Past the window, it reads again.
 	w.portal.at = time.Now().Add(-2 * appearanceCacheFor)
 	if got := w.Appearance(); got.Dark {
 		t.Error("a stale reading was served after the cache expired")
@@ -193,8 +241,6 @@ func TestUnitByte(t *testing.T) {
 		want uint8
 	}{
 		{0, 0}, {1, 255}, {0.5, 128}, {0.25, 64},
-		{-0.5, 0},    // below the range: clamp, not wrap
-		{1.004, 255}, // a hair above, as a value off another process's bus can be
 		{0.999, 255},
 	} {
 		if got := unitByte(tc.in); got != tc.want {

@@ -196,7 +196,7 @@ func (c *Client) dispatch(data js.Value) {
 		}
 		// Taken here, not in Dial: an `appearance` message delivered before Dial
 		// resumes must not be overwritten by the older welcome.
-		c.scheme = w.ColorScheme
+		c.setScheme(w.ColorScheme)
 		select {
 		case c.welcomeCh <- w:
 		default:
@@ -209,19 +209,26 @@ func (c *Client) dispatch(data js.Value) {
 		c.handleInput(ev)
 	case KindAppearance:
 		s, err := DecodeAppearance(map[string]any{"type": KindAppearance, "color_scheme": optStr(data, "color_scheme")})
-		if err != nil || s == c.scheme {
+		if err != nil {
 			return
 		}
-		c.scheme = s
-		// An idle client draws nothing: draw every widget again, a retained
-		// root's too, so that one polling the appearance while it draws sees
-		// the change.
-		if c.root != nil {
-			damage.All(c.root)
-			c.frame()
-		}
+		c.setScheme(s)
 	case KindClosed:
 		c.shutdown(false)
+	}
+}
+
+// setScheme takes in the compositor's colour scheme. An idle client draws
+// nothing, so a change draws every widget again, a retained root's too, for one
+// polling the appearance while it draws to see it.
+func (c *Client) setScheme(s ColorScheme) {
+	if s == c.scheme {
+		return
+	}
+	c.scheme = s
+	if c.root != nil {
+		damage.All(c.root)
+		c.frame()
 	}
 }
 
