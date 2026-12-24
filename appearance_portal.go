@@ -57,6 +57,8 @@ const appearanceCacheFor = 500 * time.Millisecond
 var (
 	appearanceWait   = 200 * time.Millisecond
 	appearanceGiveUp = 2 * time.Second
+
+	connectSessionBus = dbus.SessionBus
 )
 
 // appearance reads the desktop's colour scheme and accent colour, cached. While
@@ -167,7 +169,7 @@ func (p *portalConn) object() (dbus.BusObject, bool) {
 			return nil, false
 		}
 		p.tried = true
-		conn, err := dbus.SessionBus()
+		conn, err := connectSessionBus()
 		if err != nil {
 			return nil, false
 		}

@@ -8,6 +8,7 @@ package window
 
 import (
 	"context"
+	"errors"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -121,6 +122,29 @@ func TestSilentPortalKeepsTheLastReading(t *testing.T) {
 	}
 	if m.calls.Load() == before {
 		t.Error("the portal was not asked")
+	}
+}
+
+// A session with no bus reads Unknown, and is not asked to connect again.
+func TestNoSessionBusIsTriedOnce(t *testing.T) {
+	portalTimes(t, 5*time.Second, time.Second)
+	old := connectSessionBus
+	t.Cleanup(func() { connectSessionBus = old })
+	var tries atomic.Int32
+	connectSessionBus = func() (*dbus.Conn, error) {
+		tries.Add(1)
+		return nil, errors.New("no session bus")
+	}
+
+	p := &portalConn{}
+	for range 2 {
+		if got := p.appearance(); got != (Appearance{Unknown: true}) {
+			t.Fatalf("no bus read %+v", got)
+		}
+		expire(p)
+	}
+	if n := tries.Load(); n != 1 {
+		t.Errorf("connected %d times", n)
 	}
 }
 
