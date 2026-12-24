@@ -19,6 +19,7 @@ import (
 	"github.com/go-widgets/textinput"
 	"github.com/go-widgets/toolkit"
 	"github.com/go-widgets/webcanvas"
+	"github.com/go-widgets/window/internal/damage"
 	"github.com/go-widgets/window/internal/dnd"
 	"github.com/go-widgets/window/webmirror"
 )
@@ -172,6 +173,14 @@ func (t *Tree) Resize(w, h int) (int, int) {
 
 // RepaintWith keeps webcanvas's way to ask for a frame.
 func (t *Tree) RepaintWith(request func()) { t.request.Store(&request) }
+
+// Refresh draws every widget again, a retained root's too: what an idle root
+// would not otherwise redraw. Unlike Repaint it touches the widget tree, so it
+// is for the page's event loop only.
+func (t *Tree) Refresh() {
+	damage.All(t.root)
+	t.Repaint()
+}
 
 // Repaint asks for a frame, from any goroutine. Before Run hands over the
 // request it does nothing: the first frame is drawn anyway.

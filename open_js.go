@@ -38,10 +38,44 @@ func Open(cfg Config) (Backend, error) {
 	// A wasmdesk/wasmbox worker installs this hook before the client runs; an
 	// ordinary page has a document and no hook, and gets a <canvas> instead.
 	if !js.Global().Get("__gowidgetsInstall").Truthy() && js.Global().Get("document").Truthy() {
-		return tab.Open(cfg.Canvas, cfg.Width, cfg.Height, theme)
+		b, err := tab.Open(cfg.Canvas, cfg.Width, cfg.Height, theme)
+		if err != nil {
+			return nil, err
+		}
+		return tabBackend{b}, nil
 	}
-	return wasmbox.Dial(cfg.Title, cfg.Width, cfg.Height, theme)
+	c, err := wasmbox.Dial(cfg.Title, cfg.Width, cfg.Height, theme)
+	if err != nil {
+		return nil, err
+	}
+	return wasmboxBackend{c}, nil
 }
 
-// The browser tab wakes its loop like every other back-end.
-var _ Repainter = (*tab.Backend)(nil)
+// The browser tab wakes its loop like every other back-end, and both web
+// back-ends report the colour scheme.
+var (
+	_ Repainter        = tabBackend{}
+	_ AppearanceReader = tabBackend{}
+	_ AppearanceReader = wasmboxBackend{}
+)
+
+// tabBackend and wasmboxBackend add this package's vocabulary to the web
+// back-ends, which live in internal packages this one imports.
+type (
+	tabBackend     struct{ *tab.Backend }
+	wasmboxBackend struct{ *wasmbox.Client }
+)
+
+// Appearance implements [AppearanceReader] from prefers-color-scheme.
+func (b tabBackend) Appearance() Appearance { return webAppearance(b.ColorScheme()) }
+
+// SystemFontTTF implements [AppearanceReader]: a page has no font file to hand
+// over.
+func (b tabBackend) SystemFontTTF() ([]byte, error) { return nil, errNoSystemFont }
+
+// Appearance implements [AppearanceReader] from what the compositor last said.
+func (b wasmboxBackend) Appearance() Appearance { return webAppearance(b.ColorScheme()) }
+
+// SystemFontTTF implements [AppearanceReader]: a compositor client has no font
+// file to hand over.
+func (b wasmboxBackend) SystemFontTTF() ([]byte, error) { return nil, errNoSystemFont }

@@ -23,6 +23,7 @@ import (
 	"os/exec"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/godbus/dbus/v5"
 	"github.com/godbus/dbus/v5/introspect"
@@ -136,6 +137,56 @@ func TestLiveX11PortalAppearanceOverARealBus(t *testing.T) {
 	t.Logf("over a real bus: dark=%v accent=#%02X%02X%02X", ap.Dark, ap.Accent.R, ap.Accent.G, ap.Accent.B)
 }
 
+// silentPortal takes the call and does not reply until released.
+type silentPortal struct{ release chan struct{} }
+
+func (s silentPortal) Read(string, string) (dbus.Variant, *dbus.Error) {
+	<-s.release
+	return dbus.Variant{}, dbus.NewError("org.freedesktop.portal.Error.NotFound", nil)
+}
+
+// A portal that is there and never answers holds no caller.
+func TestLiveX11PortalSilent(t *testing.T) {
+	if os.Getenv("WINDOW_X11_INTEGRATION") == "" {
+		t.Skip("set WINDOW_X11_INTEGRATION=1 to run the live portal proof")
+	}
+	conn := sessionBus(t)
+	s := silentPortal{release: make(chan struct{})}
+	t.Cleanup(func() { close(s.release) })
+	if err := conn.Export(s, dbus.ObjectPath(portalPath), portalSettings); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if _, err := conn.RequestName(portalService, dbus.NameFlagDoNotQueue); err != nil {
+		t.Fatalf("request name: %v", err)
+	}
+
+	w := &Window{}
+	// The bus is this test's own: dbus.SessionBus keeps the first one it met.
+	own, err := dbus.ConnectSessionBus()
+	if err != nil {
+		t.Fatalf("connect: %v", err)
+	}
+	t.Cleanup(func() { _ = own.Close() })
+	w.portal.bus = own
+
+	start := time.Now()
+	if ap := w.Appearance(); ap != (Appearance{Unknown: true}) {
+		t.Errorf("a silent portal read %+v", ap)
+	}
+	if d := time.Since(start); d > appearanceGiveUp {
+		t.Errorf("the caller was held %v", d)
+	}
+	// The call itself gives up on the real connection too.
+	select {
+	case r := <-w.portal.pending:
+		if r.answered {
+			t.Error("a call with no reply counted as answered")
+		}
+	case <-time.After(appearanceGiveUp + 10*time.Second):
+		t.Error("the call on the bus never gave up")
+	}
+}
+
 // A bus with nobody serving the portal is the common case on a minimal
 // desktop, and must read as no preference rather than as an error or a hang.
 func TestLiveX11PortalAbsent(t *testing.T) {
@@ -145,7 +196,7 @@ func TestLiveX11PortalAbsent(t *testing.T) {
 	sessionBus(t) // a bus, but nothing serving org.freedesktop.portal.Desktop
 
 	w := &Window{}
-	if ap := w.Appearance(); ap.Dark || ap.HasAccent {
+	if ap := w.Appearance(); ap != (Appearance{Unknown: true}) {
 		t.Errorf("with no portal on the bus the reading was %+v", ap)
 	}
 }

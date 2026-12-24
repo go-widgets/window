@@ -7,6 +7,7 @@
 package window
 
 import (
+	"context"
 	"errors"
 	"image/color"
 	"time"
@@ -48,39 +49,98 @@ const (
 // what it costs.
 const appearanceCacheFor = 500 * time.Millisecond
 
-// appearance reads the desktop's colour scheme and accent colour, cached.
+// Appearance is read from a UI thread, and the portal is another process that
+// may never answer. So the read runs beside the caller: the caller waits
+// appearanceWait for it at most, and only until the portal is found silent;
+// the read itself gives up after appearanceGiveUp, and a later poll starts
+// another.
+var (
+	appearanceWait   = 200 * time.Millisecond
+	appearanceGiveUp = 2 * time.Second
+
+	connectSessionBus = dbus.SessionBus
+)
+
+// appearance reads the desktop's colour scheme and accent colour, cached. While
+// the portal does not answer it is the last reading, or Unknown without one.
 func (p *portalConn) appearance() Appearance {
-	if !p.at.IsZero() && time.Since(p.at) < appearanceCacheFor {
-		return p.cached
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.pending == nil {
+		if !p.at.IsZero() && time.Since(p.at) < appearanceCacheFor {
+			return p.cached
+		}
+		p.pending = p.start()
 	}
-	ap := p.read()
-	p.cached, p.at = ap, time.Now()
-	return ap
+	select {
+	case r := <-p.pending:
+		return p.settle(r)
+	default:
+	}
+	if !p.silent {
+		select {
+		case r := <-p.pending:
+			return p.settle(r)
+		case <-time.After(appearanceWait):
+			p.silent = true
+		}
+	}
+	if p.at.IsZero() {
+		return Appearance{Unknown: true}
+	}
+	return p.cached
 }
 
-func (p *portalConn) read() Appearance {
+// start reads the portal on its own goroutine. Connecting is inside: a bus that
+// does not answer the handshake holds that goroutine, not the caller.
+func (p *portalConn) start() chan portalReading {
+	done := make(chan portalReading, 1)
+	giveUp := appearanceGiveUp
+	go func() {
+		ctx, cancel := context.WithTimeout(context.Background(), giveUp)
+		defer cancel()
+		ap := p.read(ctx)
+		done <- portalReading{ap: ap, answered: ctx.Err() == nil}
+	}()
+	return done
+}
+
+// settle takes in a finished read.
+func (p *portalConn) settle(r portalReading) Appearance {
+	p.pending, p.silent = nil, !r.answered
+	switch {
+	case r.answered:
+		p.cached = r.ap
+	case p.at.IsZero():
+		p.cached = Appearance{Unknown: true}
+	}
+	p.at = time.Now()
+	return p.cached
+}
+
+func (p *portalConn) read(ctx context.Context) Appearance {
 	obj, ok := p.object()
 	if !ok {
-		return Appearance{}
+		return Appearance{Unknown: true}
 	}
-	return appearanceFrom(obj)
+	return appearanceFrom(ctx, obj)
 }
 
 // appearanceFrom is the reading itself, separated from the connecting so it can
 // be exercised against a portal that is not a desktop.
-func appearanceFrom(obj dbus.BusObject) Appearance {
-	var ap Appearance
+func appearanceFrom(ctx context.Context, obj dbus.BusObject) Appearance {
+	ap := Appearance{Unknown: true}
 	// color-scheme: 0 no preference, 1 prefer dark, 2 prefer light. Anything
 	// else is a newer spec than this code, and "no preference" is the honest
 	// reading of a value we do not understand.
-	if v, ok := portalRead(obj, appearanceNS, keyColorScheme); ok {
-		if n, ok := v.Value().(uint32); ok {
-			ap.Dark = n == 1
+	if v, ok := portalRead(ctx, obj, appearanceNS, keyColorScheme); ok {
+		if n, ok := v.Value().(uint32); ok && (n == 1 || n == 2) {
+			ap.Dark, ap.Unknown = n == 1, false
 		}
 	}
 	// accent-color: three doubles in 0..1, or nothing when the user has not
 	// chosen one. Absence is reported as absence, not as black.
-	if v, ok := portalRead(obj, appearanceNS, keyAccentColour); ok {
+	if v, ok := portalRead(ctx, obj, appearanceNS, keyAccentColour); ok {
 		if rgb, ok := v.Value().([]interface{}); ok && len(rgb) == 3 {
 			r, rok := rgb[0].(float64)
 			g, gok := rgb[1].(float64)
@@ -94,21 +154,26 @@ func appearanceFrom(obj dbus.BusObject) Appearance {
 	return ap
 }
 
+// objectBus is what is asked of the session bus: *dbus.Conn.
+type objectBus interface {
+	Object(dest string, path dbus.ObjectPath) dbus.BusObject
+}
+
 // object returns the portal, connecting once. A failure is remembered: a desktop
 // without a portal will not grow one while the window is open, and retrying
 // every poll would spend a connection attempt per frame proving it.
 func (p *portalConn) object() (dbus.BusObject, bool) {
-	bus, _ := p.bus.(*dbus.Conn)
+	bus, _ := p.bus.(objectBus)
 	if bus == nil {
 		if p.tried {
 			return nil, false
 		}
 		p.tried = true
-		var err error
-		if bus, err = dbus.SessionBus(); err != nil {
+		conn, err := connectSessionBus()
+		if err != nil {
 			return nil, false
 		}
-		p.bus = bus
+		bus, p.bus = conn, conn
 	}
 	return bus.Object(portalService, dbus.ObjectPath(portalPath)), true
 }
@@ -117,9 +182,9 @@ func (p *portalConn) object() (dbus.BusObject, bool) {
 // -- the outer one is the method's signature, the inner one the setting's own
 // type, and unwrapping only once yields a dbus.Variant where a value was
 // expected.
-func portalRead(obj dbus.BusObject, ns, key string) (dbus.Variant, bool) {
+func portalRead(ctx context.Context, obj dbus.BusObject, ns, key string) (dbus.Variant, bool) {
 	var outer dbus.Variant
-	if err := obj.Call(portalSettings+".Read", 0, ns, key).Store(&outer); err != nil {
+	if err := obj.CallWithContext(ctx, portalSettings+".Read", 0, ns, key).Store(&outer); err != nil {
 		return dbus.Variant{}, false
 	}
 	if inner, ok := outer.Value().(dbus.Variant); ok {

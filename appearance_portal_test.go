@@ -7,6 +7,7 @@
 package window
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ type fakePortal struct {
 	calls  int
 }
 
-func (f *fakePortal) Call(method string, _ dbus.Flags, args ...interface{}) *dbus.Call {
+func (f *fakePortal) CallWithContext(_ context.Context, method string, _ dbus.Flags, args ...interface{}) *dbus.Call {
 	f.calls++
 	c := &dbus.Call{Method: method}
 	if f.err != nil {
@@ -46,7 +47,8 @@ func (f *fakePortal) Call(method string, _ dbus.Flags, args ...interface{}) *dbu
 func TestPortalReadUnwrapsTheDoubleVariant(t *testing.T) {
 	obj := &fakePortal{values: map[string]interface{}{keyColorScheme: uint32(1)}}
 
-	got, ok := portalRead(obj, appearanceNS, keyColorScheme)
+	ctx := context.Background()
+	got, ok := portalRead(ctx, obj, appearanceNS, keyColorScheme)
 	if !ok {
 		t.Fatal("read failed")
 	}
@@ -54,28 +56,37 @@ func TestPortalReadUnwrapsTheDoubleVariant(t *testing.T) {
 		t.Errorf("value = %#v, want uint32(1) — one unwrap too few leaves a variant", got.Value())
 	}
 
-	if _, ok := portalRead(obj, appearanceNS, "absent"); ok {
+	if _, ok := portalRead(ctx, obj, appearanceNS, "absent"); ok {
 		t.Error("a missing key read as present")
 	}
 	failing := &fakePortal{err: errors.New("no portal")}
-	if _, ok := portalRead(failing, appearanceNS, keyColorScheme); ok {
+	if _, ok := portalRead(ctx, failing, appearanceNS, keyColorScheme); ok {
 		t.Error("a failed call read as present")
 	}
 }
 
-// 1 is dark; 0 and 2 are not, and neither is a value from a newer spec than
-// this code -- "no preference" is the honest reading of something unknown.
+// 1 is dark and 2 is light; 0 is no preference, and so is a value from a newer
+// spec than this code, or of another type -- unknown, not light.
 func TestReadAppearanceColourScheme(t *testing.T) {
 	for _, tc := range []struct {
-		scheme uint32
-		dark   bool
-	}{{0, false}, {1, true}, {2, false}, {99, false}} {
-		w := &Window{}
-		w.portal.bus = nil
-		obj := &fakePortal{values: map[string]interface{}{keyColorScheme: tc.scheme}}
-		ap := appearanceFrom(obj)
-		if ap.Dark != tc.dark {
-			t.Errorf("color-scheme %d gave Dark=%v, want %v", tc.scheme, ap.Dark, tc.dark)
+		scheme        interface{}
+		dark, unknown bool
+	}{
+		{scheme: uint32(0), unknown: true},
+		{scheme: uint32(1), dark: true},
+		{scheme: uint32(2)},
+		{scheme: uint32(99), unknown: true},
+		{scheme: "dark", unknown: true},
+		{unknown: true}, // no such setting
+	} {
+		values := map[string]interface{}{}
+		if tc.scheme != nil {
+			values[keyColorScheme] = tc.scheme
+		}
+		ap := appearanceFrom(context.Background(), &fakePortal{values: values})
+		if ap.Dark != tc.dark || ap.Unknown != tc.unknown {
+			t.Errorf("color-scheme %#v gave Dark=%v Unknown=%v, want %v %v",
+				tc.scheme, ap.Dark, ap.Unknown, tc.dark, tc.unknown)
 		}
 	}
 }
@@ -87,7 +98,8 @@ func TestReadAppearanceAccent(t *testing.T) {
 	withAccent := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, 0.5, 0.0},
 	}}
-	ap := appearanceFrom(withAccent)
+	ctx := context.Background()
+	ap := appearanceFrom(ctx, withAccent)
 	if !ap.HasAccent {
 		t.Fatal("an accent was reported as absent")
 	}
@@ -96,7 +108,7 @@ func TestReadAppearanceAccent(t *testing.T) {
 	}
 
 	none := &fakePortal{values: map[string]interface{}{}}
-	if appearanceFrom(none).HasAccent {
+	if appearanceFrom(ctx, none).HasAccent {
 		t.Error("no accent setting was reported as having one")
 	}
 
@@ -104,13 +116,13 @@ func TestReadAppearanceAccent(t *testing.T) {
 	wrong := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, "green", 0.0},
 	}}
-	if appearanceFrom(wrong).HasAccent {
+	if appearanceFrom(ctx, wrong).HasAccent {
 		t.Error("a malformed accent was accepted")
 	}
 	short := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, 0.5},
 	}}
-	if appearanceFrom(short).HasAccent {
+	if appearanceFrom(ctx, short).HasAccent {
 		t.Error("a two-component accent was accepted")
 	}
 }
@@ -142,7 +154,7 @@ func TestAppearanceIsCached(t *testing.T) {
 func TestAppearanceWithoutAPortal(t *testing.T) {
 	w := &Window{}
 	w.portal.tried = true
-	if got := w.Appearance(); got.Dark || got.HasAccent {
+	if got := w.Appearance(); got != (Appearance{Unknown: true}) {
 		t.Errorf("a desktop with no portal reported %+v", got)
 	}
 	if _, ok := w.portal.object(); ok {

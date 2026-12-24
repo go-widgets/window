@@ -8,6 +8,7 @@ package tab
 
 import (
 	"fmt"
+	"sync"
 	"sync/atomic"
 	"syscall/js"
 
@@ -21,6 +22,10 @@ type Backend struct {
 	w, h   int
 	theme  *toolkit.Theme
 	tree   atomic.Pointer[Tree]
+	// scheme is kept by the media query listener; stop removes it, once.
+	scheme    atomic.Pointer[scheme]
+	stop      func()
+	closeOnce sync.Once
 }
 
 // Open checks that the page has the canvas, and returns a Backend for it.
@@ -38,7 +43,25 @@ func Open(canvas string, w, h int, theme *toolkit.Theme) (*Backend, error) {
 	if h <= 0 {
 		h = 480
 	}
-	return &Backend{canvas: canvas, w: w, h: h, theme: theme}, nil
+	b := &Backend{canvas: canvas, w: w, h: h, theme: theme}
+	// An idle tab draws nothing: a change of colour scheme draws it again.
+	b.stop = watchScheme(func(s scheme) { b.scheme.Store(&s) }, b.refresh)
+	return b, nil
+}
+
+// refresh redraws the whole tree; before Run the first frame will.
+func (b *Backend) refresh() {
+	if t := b.tree.Load(); t != nil {
+		t.Refresh()
+	}
+}
+
+// ColorScheme reports whether the page prefers dark, and whether it is known.
+func (b *Backend) ColorScheme() (dark, known bool) {
+	if s := b.scheme.Load(); s != nil {
+		return s.dark, s.known
+	}
+	return false, false
 }
 
 // Run drives root until the page goes away.
@@ -57,8 +80,12 @@ func (b *Backend) Repaint() {
 	}
 }
 
-// Close does nothing: a tab ends when the page does.
-func (b *Backend) Close() error { return nil }
+// Close stops following the colour scheme. The canvas stays: a tab ends when
+// the page does.
+func (b *Backend) Close() error {
+	b.closeOnce.Do(b.stop)
+	return nil
+}
 
 // Size is the surface in pixels.
 func (b *Backend) Size() (int, int) { return b.w, b.h }

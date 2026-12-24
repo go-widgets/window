@@ -24,6 +24,7 @@ import (
 
 	"github.com/go-widgets/painter"
 	"github.com/go-widgets/toolkit"
+	"github.com/go-widgets/window/internal/damage"
 	"github.com/go-widgets/window/internal/dnd"
 )
 
@@ -67,6 +68,7 @@ type Client struct {
 	dmg        damageRenderer
 	dnd        *dnd.Controller
 	buttonHeld bool // pointer-button state, so mousemove picks drag vs move
+	scheme     ColorScheme
 
 	welcomeCh chan Welcome
 	done      chan struct{}
@@ -182,12 +184,19 @@ func (c *Client) send(msg js.Value) {
 // dispatch routes one decoded compositor message (welcome/input/closed) through
 // the codec into backend action.
 func (c *Client) dispatch(data js.Value) {
+	// A message still in flight when the session ended: the window is gone.
+	if ended(c.done) {
+		return
+	}
 	switch MessageKindJS(data) {
 	case KindWelcome:
 		w, err := DecodeWelcome(welcomeMap(data))
 		if err != nil {
 			return
 		}
+		// Taken here, not in Dial: an `appearance` message delivered before Dial
+		// resumes must not be overwritten by the older welcome.
+		c.scheme = w.ColorScheme
 		select {
 		case c.welcomeCh <- w:
 		default:
@@ -198,6 +207,19 @@ func (c *Client) dispatch(data js.Value) {
 			return
 		}
 		c.handleInput(ev)
+	case KindAppearance:
+		s, err := DecodeAppearance(map[string]any{"type": KindAppearance, "color_scheme": optStr(data, "color_scheme")})
+		if err != nil || s == c.scheme {
+			return
+		}
+		c.scheme = s
+		// An idle client draws nothing: draw every widget again, a retained
+		// root's too, so that one polling the appearance while it draws sees
+		// the change.
+		if c.root != nil {
+			damage.All(c.root)
+			c.frame()
+		}
 	case KindClosed:
 		c.shutdown(false)
 	}
@@ -304,6 +326,10 @@ func (c *Client) SetTitle(title string) {
 	c.send(objectFromMap(EncodeSetTitle(c.windowID, title)))
 }
 
+// ColorScheme reports whether the compositor says dark, and whether it has said
+// either.
+func (c *Client) ColorScheme() (dark, known bool) { return c.scheme.DarkKnown() }
+
 // Size returns the current surface size in pixels.
 func (c *Client) Size() (int, int) { return c.w, c.h }
 
@@ -327,6 +353,10 @@ func (c *Client) shutdown(sendClose bool) {
 		if sendClose && c.windowID != 0 {
 			c.send(objectFromMap(EncodeRequestClose(c.windowID)))
 		}
+		// Detached first: a queued message must not reach a released callback.
+		if c.port.Truthy() {
+			c.port.Set("onmessage", js.Null())
+		}
 		for _, f := range c.funcs {
 			f.Release()
 		}
@@ -349,10 +379,11 @@ func MessageKindJS(o js.Value) string {
 // welcomeMap lifts a JS welcome object into the codec's map representation.
 func welcomeMap(o js.Value) map[string]any {
 	return map[string]any{
-		"type":      MessageKindJS(o),
-		"window_id": optInt(o, "window_id"),
-		"granted_w": optInt(o, "granted_w"),
-		"granted_h": optInt(o, "granted_h"),
+		"type":         MessageKindJS(o),
+		"window_id":    optInt(o, "window_id"),
+		"granted_w":    optInt(o, "granted_w"),
+		"granted_h":    optInt(o, "granted_h"),
+		"color_scheme": optStr(o, "color_scheme"),
 	}
 }
 
