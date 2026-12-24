@@ -145,7 +145,7 @@ func TestLiveX11PortalAbsent(t *testing.T) {
 	sessionBus(t) // a bus, but nothing serving org.freedesktop.portal.Desktop
 
 	w := &Window{}
-	if ap := w.Appearance(); ap.Dark || ap.HasAccent {
+	if ap := w.Appearance(); ap != (Appearance{Unknown: true}) {
 		t.Errorf("with no portal on the bus the reading was %+v", ap)
 	}
 }

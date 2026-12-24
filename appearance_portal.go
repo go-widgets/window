@@ -61,7 +61,7 @@ func (p *portalConn) appearance() Appearance {
 func (p *portalConn) read() Appearance {
 	obj, ok := p.object()
 	if !ok {
-		return Appearance{}
+		return Appearance{Unknown: true}
 	}
 	return appearanceFrom(obj)
 }
@@ -69,13 +69,13 @@ func (p *portalConn) read() Appearance {
 // appearanceFrom is the reading itself, separated from the connecting so it can
 // be exercised against a portal that is not a desktop.
 func appearanceFrom(obj dbus.BusObject) Appearance {
-	var ap Appearance
+	ap := Appearance{Unknown: true}
 	// color-scheme: 0 no preference, 1 prefer dark, 2 prefer light. Anything
 	// else is a newer spec than this code, and "no preference" is the honest
 	// reading of a value we do not understand.
 	if v, ok := portalRead(obj, appearanceNS, keyColorScheme); ok {
-		if n, ok := v.Value().(uint32); ok {
-			ap.Dark = n == 1
+		if n, ok := v.Value().(uint32); ok && (n == 1 || n == 2) {
+			ap.Dark, ap.Unknown = n == 1, false
 		}
 	}
 	// accent-color: three doubles in 0..1, or nothing when the user has not

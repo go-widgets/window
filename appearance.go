@@ -15,8 +15,14 @@ import "image/color"
 // chose dark mode and picked purple as their accent, and no amount of theming
 // inside the toolkit can discover that: it is a platform fact.
 type Appearance struct {
-	// Dark is the effective dark/light mode.
+	// Dark is the effective dark/light mode. It is meaningful only when Unknown
+	// is false, and false when Unknown is set.
 	Dark bool
+	// Unknown says the system expressed no light/dark preference, or could not
+	// be asked: an application should keep its own theme rather than read the
+	// false Dark as light. The zero value means the mode is known, which is
+	// what macOS and Windows report. It does not concern the accent colour.
+	Unknown bool
 	// Accent is the user's accent colour, meaningful only when HasAccent is
 	// set. A system too old to have the notion, or one where the user made no
 	// choice, reports HasAccent false rather than a made-up colour.
@@ -37,9 +43,14 @@ type Appearance struct {
 // toolkit.NewTrueTypeFont, and an error when the platform has no such file to
 // offer.
 //
-// Implemented by macOS (Cocoa), Windows (the registry's personalisation keys)
-// and both Linux back-ends, which read the same XDG desktop portal — the desktop
-// look is not a property of the display server carrying the pixels.
+// Implemented by macOS (Cocoa), Windows (the registry's personalisation keys),
+// the X11, Wayland and GTK4 back-ends, which read the same XDG desktop portal
+// (the desktop look is not a property of the display server carrying the
+// pixels), and both web back-ends: a browser tab follows the
+// prefers-color-scheme media query, a wasmdesk/wasmbox client follows what the
+// compositor tells it. The web back-ends have no accent colour and no system
+// font. Secondary windows (Child) do not implement it: the look is a property of
+// the session, so ask the window that opened them.
 type AppearanceReader interface {
 	Appearance() Appearance
 	SystemFontTTF() ([]byte, error)

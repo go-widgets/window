@@ -483,6 +483,25 @@ is rebuilt only when `Menu.Signature()` changed (handlers are always current).
 - X11, Wayland, wasmbox, Android: `window.ErrNotSupported`. The sovereign X11
   and Wayland backends have no painted menu bar.
 
+### The system's light/dark mode: `window.AppearanceReader`
+
+`Appearance()` says whether the system is dark, and its accent colour where one
+is published. It is cheap enough to poll: compare with the last reading.
+`Unknown` means the system expressed no preference or could not be asked
+(`Dark` is false then): keep your own theme rather than read it as light.
+
+| back-end | source | live |
+|---|---|---|
+| X11, Wayland, GTK4 | XDG desktop portal `org.freedesktop.appearance` `color-scheme` (0 and unrecognised values are `Unknown`) | yes, read at most twice a second |
+| browser tab | `matchMedia("(prefers-color-scheme: dark)")`; `light` also means "no active preference" | yes: the `change` event repaints the tab |
+| wasmbox client | the compositor: `color_scheme` (`"dark"` or `"light"`) in `welcome`, then `{type:"appearance", color_scheme}` on change | yes: the message repaints the client. A compositor that sends neither reads `Unknown` |
+| macOS, Windows | the platform's own setting | see those back-ends |
+
+The web back-ends have no accent colour and no system font, and child windows do
+not implement it. The capability reports the mode; it does not restyle
+anything: a back-end's background stays the `Config.Theme` it was opened with.
+Android does not implement it in this module.
+
 ### Results from other goroutines
 
 Every backend that has a run loop to wake is a `Repainter`: X11, Wayland, GTK,

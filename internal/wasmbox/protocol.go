@@ -60,6 +60,9 @@ type Welcome struct {
 	WindowID int
 	GrantedW int
 	GrantedH int
+	// ColorScheme is the system's light/dark mode, unknown when the
+	// compositor does not say (see [KindAppearance]).
+	ColorScheme ColorScheme
 }
 
 // InputEvent is one decoded `input.event` payload. Fields not carried by a
@@ -106,6 +109,8 @@ func DecodeWelcome(m map[string]any) (Welcome, error) {
 		WindowID: toInt(m["window_id"]),
 		GrantedW: toInt(m["granted_w"]),
 		GrantedH: toInt(m["granted_h"]),
+
+		ColorScheme: decodeColorScheme(m["color_scheme"]),
 	}, nil
 }
 

@@ -28,12 +28,29 @@ var (
 	_ Repainter  = gtkBackend{}
 	_ Windows    = gtkBackend{}
 	_ Child      = gtkChild{}
+
+	_ AppearanceReader = gtkBackend{}
 )
 
 // gtkBackend is the GTK window wearing this package's vocabulary: the back-end
 // lives in an internal package this one imports, so its closed-window error is
 // mapped to [ErrClosed] here. Everything else is promoted unchanged.
-type gtkBackend struct{ *gtk.Window }
+type gtkBackend struct {
+	*gtk.Window
+	// portal caches the desktop appearance between polls; a pointer, so that
+	// every copy of this value shares the one reading.
+	portal *portalConn
+}
+
+// Appearance implements [AppearanceReader] through the XDG desktop portal, as
+// the X11 and Wayland back-ends do. GTK's own settings are not asked: they are
+// the application's preference (gtk-application-prefer-dark-theme), or need
+// GTK 4.20 (gtk-interface-color-scheme).
+func (b gtkBackend) Appearance() Appearance { return b.portal.appearance() }
+
+// SystemFontTTF implements [AppearanceReader]: there is no font file to hand
+// over.
+func (b gtkBackend) SystemFontTTF() ([]byte, error) { return nil, errNoSystemFont }
 
 // Show, Hide and Raise implement [Visibility] over the GTK window's own.
 func (b gtkBackend) Show() error  { return gtkErr(b.Window.Show()) }
@@ -93,7 +110,7 @@ func Open(cfg Config) (Backend, error) {
 			return nil, err
 		}
 		w.SetHideOnClose(cfg.HideOnClose)
-		return gtkBackend{w}, nil
+		return gtkBackend{Window: w, portal: &portalConn{}}, nil
 	}
 	return openDisplayServer(cfg)
 }

@@ -63,19 +63,28 @@ func TestPortalReadUnwrapsTheDoubleVariant(t *testing.T) {
 	}
 }
 
-// 1 is dark; 0 and 2 are not, and neither is a value from a newer spec than
-// this code -- "no preference" is the honest reading of something unknown.
+// 1 is dark and 2 is light; 0 is no preference, and so is a value from a newer
+// spec than this code, or of another type -- unknown, not light.
 func TestReadAppearanceColourScheme(t *testing.T) {
 	for _, tc := range []struct {
-		scheme uint32
-		dark   bool
-	}{{0, false}, {1, true}, {2, false}, {99, false}} {
-		w := &Window{}
-		w.portal.bus = nil
-		obj := &fakePortal{values: map[string]interface{}{keyColorScheme: tc.scheme}}
-		ap := appearanceFrom(obj)
-		if ap.Dark != tc.dark {
-			t.Errorf("color-scheme %d gave Dark=%v, want %v", tc.scheme, ap.Dark, tc.dark)
+		scheme        interface{}
+		dark, unknown bool
+	}{
+		{scheme: uint32(0), unknown: true},
+		{scheme: uint32(1), dark: true},
+		{scheme: uint32(2)},
+		{scheme: uint32(99), unknown: true},
+		{scheme: "dark", unknown: true},
+		{unknown: true}, // no such setting
+	} {
+		values := map[string]interface{}{}
+		if tc.scheme != nil {
+			values[keyColorScheme] = tc.scheme
+		}
+		ap := appearanceFrom(&fakePortal{values: values})
+		if ap.Dark != tc.dark || ap.Unknown != tc.unknown {
+			t.Errorf("color-scheme %#v gave Dark=%v Unknown=%v, want %v %v",
+				tc.scheme, ap.Dark, ap.Unknown, tc.dark, tc.unknown)
 		}
 	}
 }
@@ -142,7 +151,7 @@ func TestAppearanceIsCached(t *testing.T) {
 func TestAppearanceWithoutAPortal(t *testing.T) {
 	w := &Window{}
 	w.portal.tried = true
-	if got := w.Appearance(); got.Dark || got.HasAccent {
+	if got := w.Appearance(); got != (Appearance{Unknown: true}) {
 		t.Errorf("a desktop with no portal reported %+v", got)
 	}
 	if _, ok := w.portal.object(); ok {
