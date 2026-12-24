@@ -7,6 +7,7 @@
 package window
 
 import (
+	"context"
 	"errors"
 	"testing"
 	"time"
@@ -23,7 +24,7 @@ type fakePortal struct {
 	calls  int
 }
 
-func (f *fakePortal) Call(method string, _ dbus.Flags, args ...interface{}) *dbus.Call {
+func (f *fakePortal) CallWithContext(_ context.Context, method string, _ dbus.Flags, args ...interface{}) *dbus.Call {
 	f.calls++
 	c := &dbus.Call{Method: method}
 	if f.err != nil {
@@ -46,7 +47,8 @@ func (f *fakePortal) Call(method string, _ dbus.Flags, args ...interface{}) *dbu
 func TestPortalReadUnwrapsTheDoubleVariant(t *testing.T) {
 	obj := &fakePortal{values: map[string]interface{}{keyColorScheme: uint32(1)}}
 
-	got, ok := portalRead(obj, appearanceNS, keyColorScheme)
+	ctx := context.Background()
+	got, ok := portalRead(ctx, obj, appearanceNS, keyColorScheme)
 	if !ok {
 		t.Fatal("read failed")
 	}
@@ -54,11 +56,11 @@ func TestPortalReadUnwrapsTheDoubleVariant(t *testing.T) {
 		t.Errorf("value = %#v, want uint32(1) — one unwrap too few leaves a variant", got.Value())
 	}
 
-	if _, ok := portalRead(obj, appearanceNS, "absent"); ok {
+	if _, ok := portalRead(ctx, obj, appearanceNS, "absent"); ok {
 		t.Error("a missing key read as present")
 	}
 	failing := &fakePortal{err: errors.New("no portal")}
-	if _, ok := portalRead(failing, appearanceNS, keyColorScheme); ok {
+	if _, ok := portalRead(ctx, failing, appearanceNS, keyColorScheme); ok {
 		t.Error("a failed call read as present")
 	}
 }
@@ -81,7 +83,7 @@ func TestReadAppearanceColourScheme(t *testing.T) {
 		if tc.scheme != nil {
 			values[keyColorScheme] = tc.scheme
 		}
-		ap := appearanceFrom(&fakePortal{values: values})
+		ap := appearanceFrom(context.Background(), &fakePortal{values: values})
 		if ap.Dark != tc.dark || ap.Unknown != tc.unknown {
 			t.Errorf("color-scheme %#v gave Dark=%v Unknown=%v, want %v %v",
 				tc.scheme, ap.Dark, ap.Unknown, tc.dark, tc.unknown)
@@ -96,7 +98,8 @@ func TestReadAppearanceAccent(t *testing.T) {
 	withAccent := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, 0.5, 0.0},
 	}}
-	ap := appearanceFrom(withAccent)
+	ctx := context.Background()
+	ap := appearanceFrom(ctx, withAccent)
 	if !ap.HasAccent {
 		t.Fatal("an accent was reported as absent")
 	}
@@ -105,7 +108,7 @@ func TestReadAppearanceAccent(t *testing.T) {
 	}
 
 	none := &fakePortal{values: map[string]interface{}{}}
-	if appearanceFrom(none).HasAccent {
+	if appearanceFrom(ctx, none).HasAccent {
 		t.Error("no accent setting was reported as having one")
 	}
 
@@ -113,13 +116,13 @@ func TestReadAppearanceAccent(t *testing.T) {
 	wrong := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, "green", 0.0},
 	}}
-	if appearanceFrom(wrong).HasAccent {
+	if appearanceFrom(ctx, wrong).HasAccent {
 		t.Error("a malformed accent was accepted")
 	}
 	short := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, 0.5},
 	}}
-	if appearanceFrom(short).HasAccent {
+	if appearanceFrom(ctx, short).HasAccent {
 		t.Error("a two-component accent was accepted")
 	}
 }

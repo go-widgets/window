@@ -32,10 +32,15 @@ type Appearance struct {
 
 // AppearanceReader is an optional [Backend] capability: reading the host look.
 //
-// Appearance is cheap enough to poll -- a handful of platform queries, no
-// allocation -- so a back-end need not push changes and an app can simply ask
-// each frame and act when the answer differs. That keeps the seam a plain
-// question instead of a callback with a lifetime.
+// Appearance is cheap enough to poll, so an app can simply ask and act when the
+// answer differs. That keeps the seam a plain question instead of a callback
+// with a lifetime. It never waits long for the desktop: see the README for a
+// portal that does not answer.
+//
+// Where to ask depends on who draws. The web back-ends redraw the whole window
+// on a switch, a retained scene.HostRoot included, so asking in a widget's Draw
+// is enough there. X11, Wayland and GTK4 are not told of a switch and draw no
+// frame for it: an idle app asks on a timer, then invalidates and repaints.
 //
 // SystemFontTTF is separate precisely because it is NOT cheap: the macOS system
 // face is tens of megabytes on disk, so it is asked for once at startup, not on

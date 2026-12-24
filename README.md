@@ -492,10 +492,21 @@ is published. It is cheap enough to poll: compare with the last reading.
 
 | back-end | source | live |
 |---|---|---|
-| X11, Wayland, GTK4 | XDG desktop portal `org.freedesktop.appearance` `color-scheme` (0 and unrecognised values are `Unknown`) | yes, read at most twice a second |
-| browser tab | `matchMedia("(prefers-color-scheme: dark)")`; `light` also means "no active preference" | yes: the `change` event repaints the tab |
-| wasmbox client | the compositor: `color_scheme` (`"dark"` or `"light"`) in `welcome`, then `{type:"appearance", color_scheme}` on change | yes: the message repaints the client. A compositor that sends neither reads `Unknown` |
+| X11, Wayland, GTK4 | XDG desktop portal `org.freedesktop.appearance` `color-scheme` (0 and unrecognised values are `Unknown`) | when polled, read at most twice a second |
+| browser tab | `matchMedia("(prefers-color-scheme: dark)")`; `light` also means "no active preference" | yes: the `change` event redraws the tab |
+| wasmbox client | the compositor: `color_scheme` (`"dark"` or `"light"`) in `welcome`, then `{type:"appearance", color_scheme}` on change | yes: the message redraws the client. A compositor that sends neither reads `Unknown` |
 | macOS, Windows | the platform's own setting | see those back-ends |
+
+Polling in a widget's `Draw` is enough on the two web back-ends: a switch
+redraws the whole window, an idle `scene.HostRoot` included. (A custom
+`DamageRenderer` root without `Invalidate` and `Children` is given no damage:
+poll in its `SetBounds` and report it.) X11, Wayland and GTK4 are not told of a
+switch, so an idle application draws no frame: poll on a timer, then invalidate
+what changes and `Repaint`.
+
+A portal that does not answer never holds the caller for more than about 200 ms,
+and not again on later polls: `Appearance()` returns the last reading, or
+`Unknown` without one, and picks the answer up once the portal gives it.
 
 The web back-ends have no accent colour and no system font, and child windows do
 not implement it. The capability reports the mode; it does not restyle

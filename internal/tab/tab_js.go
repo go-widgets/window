@@ -44,9 +44,16 @@ func Open(canvas string, w, h int, theme *toolkit.Theme) (*Backend, error) {
 		h = 480
 	}
 	b := &Backend{canvas: canvas, w: w, h: h, theme: theme}
-	// An idle tab draws nothing: a change of colour scheme asks for a frame.
-	b.stop = watchScheme(func(s scheme) { b.scheme.Store(&s) }, b.Repaint)
+	// An idle tab draws nothing: a change of colour scheme draws it again.
+	b.stop = watchScheme(func(s scheme) { b.scheme.Store(&s) }, b.refresh)
 	return b, nil
+}
+
+// refresh redraws the whole tree; before Run the first frame will.
+func (b *Backend) refresh() {
+	if t := b.tree.Load(); t != nil {
+		t.Refresh()
+	}
 }
 
 // ColorScheme reports whether the page prefers dark, and whether it is known.

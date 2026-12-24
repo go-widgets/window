@@ -11,7 +11,58 @@ import (
 	"testing"
 
 	"github.com/go-widgets/toolkit"
+	"github.com/go-widgets/toolkit/scene"
 )
+
+// testClient is a welcomed-size client on a port that counts its posts.
+func testClient(t *testing.T, posted *int) (*Client, js.Value) {
+	t.Helper()
+	post := js.FuncOf(func(js.Value, []js.Value) any { *posted++; return nil })
+	t.Cleanup(post.Release)
+	port := js.Global().Get("Object").New()
+	port.Set("postMessage", post)
+	c := &Client{
+		w: 4, h: 4, theme: toolkit.DefaultDark(), buf: make([]byte, 64),
+		welcomeCh: make(chan Welcome, 1), done: make(chan struct{}),
+	}
+	c.sab = js.Global().Get("SharedArrayBuffer").New(64)
+	c.sabU8 = js.Global().Get("Uint8Array").New(c.sab)
+	c.swapPort(port)
+	return c, port
+}
+
+// The mode the compositor states in `welcome` is the client's from the start.
+func TestWelcomeColorScheme(t *testing.T) {
+	posted := 0
+	c, _ := testClient(t, &posted)
+	defer c.Close()
+	c.dispatch(js.ValueOf(map[string]any{
+		"type": KindWelcome, "window_id": 1, "color_scheme": "dark",
+	}))
+	if dark, known := c.ColorScheme(); !dark || !known {
+		t.Errorf("after welcome: dark %v known %v", dark, known)
+	}
+}
+
+// A switch draws an idle retained root again and commits the frame.
+func TestAppearanceRedrawsIdleHostRoot(t *testing.T) {
+	posted := 0
+	c, _ := testClient(t, &posted)
+	defer c.Close()
+	c.windowID = 1
+	c.root = scene.NewHostRoot(toolkit.NewLabel("x"))
+	c.dmg = c.root.(damageRenderer)
+	c.frame()
+	before := posted
+	c.frame()
+	if posted != before {
+		t.Fatalf("an idle HostRoot committed %d frames", posted-before)
+	}
+	c.dispatch(js.ValueOf(map[string]any{"type": KindAppearance, "color_scheme": "dark"}))
+	if posted != before+1 {
+		t.Errorf("the switch committed %d frames, want 1", posted-before)
+	}
+}
 
 // A compositor can still send after `closed` or after Close: through the port,
 // whose callback has been released by then, or through `self` into dispatch.

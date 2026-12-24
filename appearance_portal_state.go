@@ -4,7 +4,17 @@
 
 package window
 
-import "time"
+import (
+	"sync"
+	"time"
+)
+
+// portalReading is what one read of the portal brought back.
+type portalReading struct {
+	ap Appearance
+	// answered is false when the read ran out of time: ap then says nothing.
+	answered bool
+}
 
 // portalConn is where the desktop appearance reading is kept between polls.
 //
@@ -13,10 +23,19 @@ import "time"
 // the D-Bus package it would otherwise name does not exist. The typed use is in
 // appearance_portal.go, which is built everywhere a session bus can exist.
 type portalConn struct {
-	bus    any
-	tried  bool
+	// bus and tried belong to the read in flight, of which there is one at
+	// most; mu guards the rest.
+	bus   any
+	tried bool
+
+	mu     sync.Mutex
 	cached Appearance
 	at     time.Time
+	// pending delivers the read in flight, nil when there is none.
+	pending chan portalReading
+	// silent says the portal last kept a caller waiting: no caller waits for
+	// it again until it answers.
+	silent bool
 }
 
 // The AppearanceReader capability for both Linux back-ends, forwarded to the

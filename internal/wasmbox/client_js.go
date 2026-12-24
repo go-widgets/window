@@ -24,6 +24,7 @@ import (
 
 	"github.com/go-widgets/painter"
 	"github.com/go-widgets/toolkit"
+	"github.com/go-widgets/window/internal/damage"
 	"github.com/go-widgets/window/internal/dnd"
 )
 
@@ -212,9 +213,11 @@ func (c *Client) dispatch(data js.Value) {
 			return
 		}
 		c.scheme = s
-		// An idle client draws nothing: draw, so that a root polling the
-		// appearance while it draws sees the change.
+		// An idle client draws nothing: draw every widget again, a retained
+		// root's too, so that one polling the appearance while it draws sees
+		// the change.
 		if c.root != nil {
+			damage.All(c.root)
 			c.frame()
 		}
 	case KindClosed:
