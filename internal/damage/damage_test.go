@@ -31,6 +31,14 @@ func TestAllRedrawsAnIdleHostRoot(t *testing.T) {
 }
 
 func TestAllLeavesOtherRootsAlone(t *testing.T) {
-	All(toolkit.NewLabel("x"))
-	All(nil)
+	for name, root := range map[string]toolkit.Widget{"a widget": toolkit.NewLabel("x"), "no root": nil} {
+		func() {
+			defer func() {
+				if r := recover(); r != nil {
+					t.Errorf("All on %s: %v", name, r)
+				}
+			}()
+			All(root)
+		}()
+	}
 }

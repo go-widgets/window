@@ -136,6 +136,12 @@ func TestNoSessionBusIsTriedOnce(t *testing.T) {
 		return nil, errors.New("no session bus")
 	}
 
+	// A failed connection hands out no portal object to call.
+	if obj, ok := (&portalConn{}).object(); ok || obj != nil {
+		t.Fatalf("a failed connection returned %v, %v", obj, ok)
+	}
+	tries.Store(0)
+
 	p := &portalConn{}
 	for range 2 {
 		if got := p.appearance(); got != (Appearance{Unknown: true}) {
