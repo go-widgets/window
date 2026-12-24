@@ -183,6 +183,10 @@ func (c *Client) send(msg js.Value) {
 // dispatch routes one decoded compositor message (welcome/input/closed) through
 // the codec into backend action.
 func (c *Client) dispatch(data js.Value) {
+	// A message still in flight when the session ended: the window is gone.
+	if ended(c.done) {
+		return
+	}
 	switch MessageKindJS(data) {
 	case KindWelcome:
 		w, err := DecodeWelcome(welcomeMap(data))
@@ -345,6 +349,10 @@ func (c *Client) shutdown(sendClose bool) {
 	c.closeOnce.Do(func() {
 		if sendClose && c.windowID != 0 {
 			c.send(objectFromMap(EncodeRequestClose(c.windowID)))
+		}
+		// Detached first: a queued message must not reach a released callback.
+		if c.port.Truthy() {
+			c.port.Set("onmessage", js.Null())
 		}
 		for _, f := range c.funcs {
 			f.Release()
