@@ -12,8 +12,14 @@ import (
 // portalReading is what one read of the portal brought back.
 type portalReading struct {
 	ap Appearance
-	// answered is false when the read ran out of time: ap then says nothing.
-	answered bool
+	// scheme and accent say the portal replied for that setting; ap says
+	// nothing about one it did not reply for.
+	scheme, accent bool
+	// at is when the read finished and took how long it lasted; gaveUp says
+	// it ran out of time.
+	at     time.Time
+	took   time.Duration
+	gaveUp bool
 }
 
 // portalConn is where the desktop appearance reading is kept between polls.
@@ -33,9 +39,9 @@ type portalConn struct {
 	at     time.Time
 	// pending delivers the read in flight, nil when there is none.
 	pending chan portalReading
-	// silent says the portal last kept a caller waiting: no caller waits for
-	// it again until it answers.
-	silent bool
+	// slow says the portal last took longer than a caller waits: no caller
+	// waits for it again until it is that quick.
+	slow bool
 }
 
 // The AppearanceReader capability for both Linux back-ends, forwarded to the

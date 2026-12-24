@@ -179,8 +179,8 @@ func TestLiveX11PortalSilent(t *testing.T) {
 	// The call itself gives up on the real connection too.
 	select {
 	case r := <-w.portal.pending:
-		if r.answered {
-			t.Error("a call with no reply counted as answered")
+		if !r.gaveUp || r.scheme || r.accent {
+			t.Errorf("a call with no reply counted as answered: %+v", r)
 		}
 	case <-time.After(appearanceGiveUp + 10*time.Second):
 		t.Error("the call on the bus never gave up")

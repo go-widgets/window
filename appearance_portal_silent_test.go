@@ -154,6 +154,127 @@ func TestNoSessionBusIsTriedOnce(t *testing.T) {
 	}
 }
 
+// partialPortal answers some settings, refuses or never answers the others.
+type partialPortal struct {
+	dbus.BusObject
+	values map[string]interface{}
+	hang   string
+}
+
+func (m *partialPortal) CallWithContext(ctx context.Context, method string, _ dbus.Flags, args ...interface{}) *dbus.Call {
+	if key, _ := args[1].(string); key == m.hang {
+		<-ctx.Done()
+		return &dbus.Call{Method: method, Err: ctx.Err()}
+	}
+	f := &fakePortal{values: m.values}
+	return f.CallWithContext(ctx, method, 0, args...)
+}
+
+// A setting the portal hangs on or refuses keeps what was last read, and does
+// not take the other one with it.
+func TestPortalFailureKeepsWhatWasRead(t *testing.T) {
+	portalTimes(t, 5*time.Second, 50*time.Millisecond)
+	orange := []interface{}{1.0, 0.5, 0.0}
+	m := &partialPortal{
+		values: map[string]interface{}{keyColorScheme: uint32(1), keyAccentColour: orange},
+		hang:   keyAccentColour,
+	}
+	p := &portalConn{bus: stubBus{portal: m}}
+	// read is one whole read: after one that gave up, no caller waits, so the
+	// answer is collected once it is in.
+	read := func() Appearance {
+		expire(p)
+		p.appearance()
+		for p.pending != nil && len(p.pending) == 0 {
+			time.Sleep(time.Millisecond)
+		}
+		return p.appearance()
+	}
+	if got := read(); got != (Appearance{Dark: true}) {
+		t.Fatalf("a hanging first accent read gave %+v", got)
+	}
+	m.hang = ""
+	want := read()
+	if !want.Dark || !want.HasAccent {
+		t.Fatalf("both answered, read %+v", want)
+	}
+
+	m.hang, m.values[keyColorScheme] = keyAccentColour, uint32(2)
+	want.Dark = false
+	if got := read(); got != want {
+		t.Errorf("a hanging accent read gave %+v, want %+v", got, want)
+	}
+
+	m.hang = ""
+	delete(m.values, keyColorScheme)
+	delete(m.values, keyAccentColour)
+	if got := read(); got != want {
+		t.Errorf("two refused reads gave %+v, want %+v", got, want)
+	}
+}
+
+// Once the portal has kept one caller waiting, no other waits for it, even with
+// the read still in flight.
+func TestSlowPortalHoldsOneCaller(t *testing.T) {
+	portalTimes(t, 20*time.Millisecond, time.Minute)
+	release := make(chan struct{})
+	p := &portalConn{bus: stubBus{portal: &mutePortal{}, release: release}}
+	p.appearance()
+	appearanceWait = time.Hour
+	returned := make(chan Appearance, 1)
+	go func() { returned <- p.appearance() }()
+	select {
+	case got := <-returned:
+		if got != (Appearance{Unknown: true}) {
+			t.Errorf("before the answer: %+v", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("a second caller waited for the portal")
+	}
+	close(release)
+}
+
+// A portal slower than the wait holds no caller at a refresh either: the caller
+// gets the last reading, and the new one at a later poll.
+func TestLateAnswerThenNoWaitAtRefresh(t *testing.T) {
+	portalTimes(t, 20*time.Millisecond, time.Minute)
+	release := make(chan struct{})
+	m := &mutePortal{}
+	p := &portalConn{bus: stubBus{portal: m, release: release}}
+	p.appearance()
+	time.Sleep(20 * time.Millisecond)
+	close(release)
+	for end := time.Now().Add(10 * time.Second); len(p.pending) == 0; time.Sleep(time.Millisecond) {
+		if time.Now().After(end) {
+			t.Fatal("the read never finished")
+		}
+	}
+
+	// Stamped when it was read, not when it is collected.
+	time.Sleep(10 * time.Millisecond)
+	collected := time.Now()
+	if got := p.appearance(); got != (Appearance{Dark: true}) {
+		t.Fatalf("the late answer read %+v", got)
+	}
+	if !p.at.Before(collected) {
+		t.Errorf("stamped %v after it was collected", p.at.Sub(collected))
+	}
+
+	m.mute.Store(true)
+	expire(p)
+	appearanceWait = time.Hour
+	returned := make(chan Appearance, 1)
+	go func() { returned <- p.appearance() }()
+	select {
+	case got := <-returned:
+		if got != (Appearance{Dark: true}) {
+			t.Errorf("at the refresh: %+v", got)
+		}
+	case <-time.After(10 * time.Second):
+		t.Error("the refresh waited for a slow portal")
+	}
+}
+
 // Connecting is bounded like the call: a bus that does not answer holds no
 // caller, and is read once it does.
 func TestSlowBusHoldsNoCaller(t *testing.T) {
