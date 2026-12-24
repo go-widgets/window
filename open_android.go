@@ -10,7 +10,6 @@ import (
 	"os"
 
 	"github.com/go-widgets/android"
-	"github.com/go-widgets/toolkit"
 )
 
 // Open returns a live window on Android, which is TWO environments wearing one
@@ -35,9 +34,5 @@ func Open(cfg Config) (Backend, error) {
 	if err := refuseHideOnClose(cfg, "Android"); err != nil {
 		return nil, err
 	}
-	theme := cfg.Theme
-	if theme == nil {
-		theme = toolkit.DefaultDark()
-	}
-	return android.Dial(cfg.Title, theme)
+	return openAndroidHost(cfg)
 }
