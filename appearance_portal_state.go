@@ -39,6 +39,8 @@ type portalConn struct {
 	triedAt time.Time
 	// oldRead says this connection's portal has no ReadOne.
 	oldRead bool
+	// run starts a connection's signal loop; nil starts a goroutine.
+	run func(loop func())
 
 	mu     sync.Mutex
 	cached Appearance

@@ -233,6 +233,28 @@ func TestLiveX11PortalFollows(t *testing.T) {
 		t.Errorf("after the signal read %+v", ap)
 	}
 
+	// The same broadcast from a connection that does not own the portal's name
+	// is not delivered: the daemon matches the sender, so nothing is read.
+	impostor, err := dbus.Connect(os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
+	if err != nil {
+		t.Fatalf("second connection: %v", err)
+	}
+	t.Cleanup(func() { _ = impostor.Close() })
+	lastRead := func() (time.Time, bool) {
+		w.portal.mu.Lock()
+		defer w.portal.mu.Unlock()
+		return w.portal.at, w.portal.pending != nil
+	}
+	at, _ := lastRead()
+	if err := impostor.Emit(dbus.ObjectPath(portalPath), portalSettings+"."+signalSettingChanged,
+		appearanceNS, keyColorScheme, dbus.MakeVariant(uint32(1))); err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if now, reading := lastRead(); reading || !now.Equal(at) {
+		t.Error("a signal from another sender started a read")
+	}
+
 	lost := w.portal.bus.(*dbus.Conn)
 	_ = lost.Close()
 	expire(&w.portal)

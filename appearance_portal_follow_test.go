@@ -10,7 +10,12 @@ import (
 	"context"
 	"errors"
 	"image/color"
+	"net"
+	"os"
+	"os/user"
+	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -68,32 +73,61 @@ func (s *scriptPortal) calls() []string {
 }
 
 // fakeConn is one connection to a fake session bus. Closing it closes the
-// signal channel, as *dbus.Conn does.
+// signal channels registered by then and cancels its context; a channel
+// registered afterwards is dropped and never closed, as by *dbus.Conn.
 type fakeConn struct {
 	portal  dbus.BusObject
 	dead    atomic.Bool
 	closed  atomic.Bool
-	once    sync.Once
+	mu      sync.Mutex
+	ctx     context.Context
+	cancel  context.CancelFunc
 	signals chan<- *dbus.Signal
+	rule    []dbus.MatchOption
 	matches atomic.Int32
 }
 
 func (c *fakeConn) Object(string, dbus.ObjectPath) dbus.BusObject { return c.portal }
 func (c *fakeConn) Connected() bool                               { return !c.dead.Load() && !c.closed.Load() }
-func (c *fakeConn) Signal(ch chan<- *dbus.Signal)                 { c.signals = ch }
 
-func (c *fakeConn) AddMatchSignalContext(context.Context, ...dbus.MatchOption) error {
+func (c *fakeConn) Signal(ch chan<- *dbus.Signal) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.closed.Load() {
+		c.signals = ch
+	}
+}
+
+func (c *fakeConn) Context() context.Context {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.context()
+}
+
+func (c *fakeConn) context() context.Context {
+	if c.ctx == nil {
+		c.ctx, c.cancel = context.WithCancel(context.Background())
+	}
+	return c.ctx
+}
+
+func (c *fakeConn) AddMatchSignalContext(_ context.Context, rule ...dbus.MatchOption) error {
+	c.rule = rule
 	c.matches.Add(1)
 	return nil
 }
 
 func (c *fakeConn) Close() error {
-	c.once.Do(func() {
-		c.closed.Store(true)
-		if c.signals != nil {
-			close(c.signals)
-		}
-	})
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.closed.Swap(true) {
+		return nil
+	}
+	c.context()
+	c.cancel()
+	if c.signals != nil {
+		close(c.signals)
+	}
 	return nil
 }
 
@@ -124,6 +158,7 @@ func redialEvery(t *testing.T, d time.Duration) {
 
 func settingChanged(ns string) *dbus.Signal {
 	return &dbus.Signal{
+		Path: dbus.ObjectPath(portalPath),
 		Name: portalSettings + "." + signalSettingChanged,
 		Body: []interface{}{ns, keyColorScheme, dbus.MakeVariant(uint32(2))},
 	}
@@ -270,7 +305,8 @@ func TestPortalChangeSignalIsReadBeforeThePoll(t *testing.T) {
 		t.Errorf("an uncollected older read won: %+v", got)
 	}
 
-	// A change while a read is in flight is read after it.
+	// A change while a read is in flight is read after it, with no poll in
+	// between.
 	hold := make(chan struct{})
 	m.mu.Lock()
 	m.hold = hold
@@ -291,12 +327,68 @@ func TestPortalChangeSignalIsReadBeforeThePoll(t *testing.T) {
 	m.hold = nil
 	m.mu.Unlock()
 	close(hold)
+	// Each read is two calls.
+	until(t, "the change made during a read waited for a poll", func() bool { return len(m.calls()) == before+4 })
 	landed(t, p)
 	slow()
-	p.appearance() // collects the older one, and starts the next
-	landed(t, p)
 	if got := p.appearance(); got != (Appearance{Dark: true}) {
 		t.Errorf("the change made during a read was not read: %+v", got)
+	}
+}
+
+// A connection that closed before the channel was registered never closes it:
+// the listener ends all the same.
+func TestPortalWatchEndsOnAClosedBus(t *testing.T) {
+	before := runtime.NumGoroutine()
+	for range 20 {
+		c := &fakeConn{}
+		_ = c.Close()
+		(&portalConn{}).watch(context.Background(), c)
+	}
+	until(t, "the listeners outlive their connections", func() bool { return runtime.NumGoroutine() <= before })
+}
+
+// The listener returns when either the channel or the connection is closed.
+func TestPortalListenerReturns(t *testing.T) {
+	for name, end := range map[string]func(*fakeConn){
+		"a closed channel":    func(c *fakeConn) { close(c.signals) },
+		"a closed connection": func(c *fakeConn) { c.cancel() },
+	} {
+		var loop func()
+		c := &fakeConn{}
+		p := &portalConn{run: func(f func()) { loop = f }}
+		p.watch(context.Background(), c)
+		end(c)
+		returned := make(chan any, 1)
+		go func() {
+			defer func() { returned <- recover() }()
+			loop()
+		}()
+		select {
+		case r := <-returned:
+			if r != nil {
+				t.Errorf("%s crashed the listener: %v", name, r)
+			}
+		case <-time.After(20 * time.Second):
+			t.Errorf("%s did not end the listener", name)
+		}
+	}
+}
+
+// The bus is asked for the portal's appearance changes alone.
+func TestPortalMatchRule(t *testing.T) {
+	c := &fakeConn{}
+	t.Cleanup(func() { _ = c.Close() })
+	(&portalConn{}).watch(context.Background(), c)
+	want := []dbus.MatchOption{
+		dbus.WithMatchSender(portalService),
+		dbus.WithMatchObjectPath(dbus.ObjectPath(portalPath)),
+		dbus.WithMatchInterface(portalSettings),
+		dbus.WithMatchMember(signalSettingChanged),
+		dbus.WithMatchArg(0, appearanceNS),
+	}
+	if !slices.Equal(c.rule, want) {
+		t.Errorf("matched %v", c.rule)
 	}
 }
 
@@ -305,9 +397,24 @@ func TestPortalChangeSignalIsReadBeforeThePoll(t *testing.T) {
 func TestPortalIgnoresOtherSignals(t *testing.T) {
 	m := &scriptPortal{}
 	p := &portalConn{bus: stubBus{portal: m}}
+	elsewhere := settingChanged(appearanceNS)
+	elsewhere.Path = "/org/example"
+	otherName := settingChanged(appearanceNS)
+	otherName.Name = "org.freedesktop.DBus.NameAcquired"
+	empty := settingChanged(appearanceNS)
+	empty.Body = nil
+	func() {
+		defer func() {
+			if r := recover(); r != nil {
+				t.Errorf("a nil signal crashed the listener: %v", r)
+			}
+		}()
+		p.changed(nil)
+	}()
 	for _, s := range []*dbus.Signal{
-		{Name: "org.freedesktop.DBus.NameAcquired", Body: []interface{}{appearanceNS}},
-		{Name: portalSettings + "." + signalSettingChanged},
+		elsewhere,
+		otherName,
+		empty,
 		settingChanged("org.gnome.desktop.interface"),
 	} {
 		p.changed(s)
@@ -366,8 +473,78 @@ func TestPortalCloseLeavesNothing(t *testing.T) {
 // *dbus.Conn that passes for one.
 func TestPortalDialFailureIsNoBus(t *testing.T) {
 	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+	wantNoBus(t)
+}
+
+// wantNoBus dials and expects an error and no connection; a crash is one more
+// wrong answer.
+func wantNoBus(t *testing.T) {
+	t.Helper()
+	defer func() {
+		if r := recover(); r != nil {
+			t.Errorf("dialling no bus crashed: %v", r)
+		}
+	}()
 	if bus, err := dialSessionBus(context.Background()); err == nil || bus != nil {
 		t.Errorf("dialling no bus answered %v, %v", bus, err)
+	}
+}
+
+// A bus that hangs up during the handshake is an error too.
+func TestPortalHandshakeFailureIsNoBus(t *testing.T) {
+	// Not t.TempDir, whose path is too long for a socket on darwin.
+	dir, err := os.MkdirTemp("", "d")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+	l, err := net.Listen("unix", filepath.Join(dir, "bus"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = l.Close() })
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			_ = c.Close()
+		}
+	}()
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path="+l.Addr().String())
+	if bus, err := dialSessionBus(context.Background()); err == nil || bus != nil {
+		t.Errorf("a bus that hung up answered %v, %v", bus, err)
+	}
+}
+
+// With no address and no socket in the runtime directory there is no bus:
+// nothing is run to start one.
+func TestPortalNeverAutolaunchesABus(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs a shell script on PATH")
+	}
+	if u, err := user.Current(); err == nil && runtime.GOOS != "darwin" {
+		for _, name := range []string{"bus", "dbus-session"} {
+			if _, err := os.Stat("/run/user/" + u.Uid + "/" + name); err == nil {
+				t.Skip("this session has a bus in its runtime directory")
+			}
+		}
+	}
+	dir := t.TempDir()
+	ran := filepath.Join(dir, "ran")
+	// godbus autolaunches with dbus-launch, and on darwin asks launchctl.
+	for _, name := range []string{"dbus-launch", "launchctl"} {
+		script := "#!/bin/sh\necho " + name + " >>'" + ran + "'\n"
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(script), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "")
+	wantNoBus(t)
+	if out, err := os.ReadFile(ran); err == nil {
+		t.Errorf("dialling with no address ran %s", out)
 	}
 }
 

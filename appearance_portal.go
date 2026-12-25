@@ -76,6 +76,7 @@ type portalBus interface {
 	Close() error
 	Signal(ch chan<- *dbus.Signal)
 	AddMatchSignalContext(ctx context.Context, options ...dbus.MatchOption) error
+	Context() context.Context
 }
 
 // dialSessionBus makes a connection of the window's own, closed when life ends:
@@ -84,10 +85,28 @@ type portalBus interface {
 func dialSessionBus(life context.Context) (portalBus, error) {
 	ctx, cancel := context.WithCancel(life)
 	bound := time.AfterFunc(appearanceGiveUp, cancel)
-	conn, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+	conn, err := handshake(ctx)
 	bound.Stop()
 	if err != nil {
 		cancel()
+		return nil, err
+	}
+	return conn, nil
+}
+
+// handshake is dbus.ConnectSessionBus without its autolaunch: with no bus
+// address and no socket in the runtime directory it fails, where godbus would
+// run dbus-launch, with no context, at every redial.
+func handshake(ctx context.Context) (*dbus.Conn, error) {
+	conn, err := dbus.SessionBusPrivateNoAutoStartup(dbus.WithContext(ctx))
+	if err != nil {
+		return nil, err
+	}
+	if err = conn.Auth(nil); err == nil {
+		err = conn.Hello()
+	}
+	if err != nil {
+		_ = conn.Close()
 		return nil, err
 	}
 	return conn, nil
@@ -147,6 +166,13 @@ func (p *portalConn) start() chan portalReading {
 		r.at, r.gaveUp = time.Now(), ctx.Err() != nil
 		r.took = r.at.Sub(began)
 		done <- r
+		// A change signalled during this read is read now, not once a poll
+		// has collected this one.
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.again && p.pending == done {
+			p.settle(<-done)
+		}
 	}()
 	return done
 }
@@ -171,16 +197,26 @@ func (p *portalConn) settle(r portalReading) Appearance {
 }
 
 // watch reads the settings again as soon as the portal says one has changed, so
-// that the answer is there for the next poll. The goroutine ends when the
-// connection closes, which closes the channel.
+// that the answer is there for the next poll.
 func (p *portalConn) watch(life context.Context, bus portalBus) {
 	signals := make(chan *dbus.Signal, 8)
 	bus.Signal(signals)
-	go func() {
-		for s := range signals {
+	// godbus closes the channel when the connection closes, unless it closed
+	// before the channel was registered, so the context ends the loop too.
+	gone := bus.Context().Done()
+	run := p.run
+	if run == nil {
+		run = func(loop func()) { go loop() }
+	}
+	run(func() {
+		for {
+			s, ok := p.listen(signals, gone)
+			if !ok {
+				return
+			}
 			p.changed(s)
 		}
-	}()
+	})
 	// A refusal leaves the changes to the polls.
 	ctx, cancel := context.WithTimeout(life, appearanceGiveUp)
 	defer cancel()
@@ -188,13 +224,35 @@ func (p *portalConn) watch(life context.Context, bus portalBus) {
 		dbus.WithMatchSender(portalService),
 		dbus.WithMatchObjectPath(dbus.ObjectPath(portalPath)),
 		dbus.WithMatchInterface(portalSettings),
-		dbus.WithMatchMember(signalSettingChanged))
+		dbus.WithMatchMember(signalSettingChanged),
+		dbus.WithMatchArg(0, appearanceNS))
+}
+
+// listen waits for a signal. ok is false once none is to come: the channel or
+// the connection is closed.
+func (p *portalConn) listen(signals <-chan *dbus.Signal, gone <-chan struct{}) (*dbus.Signal, bool) {
+	select {
+	case s, ok := <-signals:
+		if !ok {
+			return nil, false
+		}
+		return s, true
+	case <-gone:
+		return nil, false
+	}
 }
 
 // changed starts a read for a change of an appearance setting. The value the
-// signal carries is not used: the read is what says it.
+// signal carries is not used: the read is what says it. The sender is the bus
+// daemon's to check (s.Sender is a unique name, not portalService); a signal
+// addressed to this connection skips the match rule, so the rest is checked
+// here.
 func (p *portalConn) changed(s *dbus.Signal) {
-	if s.Name != portalSettings+"."+signalSettingChanged || len(s.Body) == 0 || s.Body[0] != appearanceNS {
+	if s == nil {
+		return
+	}
+	if s.Path != dbus.ObjectPath(portalPath) || s.Name != portalSettings+"."+signalSettingChanged ||
+		len(s.Body) == 0 || s.Body[0] != appearanceNS {
 		return
 	}
 	p.mu.Lock()

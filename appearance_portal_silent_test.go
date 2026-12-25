@@ -40,6 +40,7 @@ type liveBus struct{}
 func (liveBus) Connected() bool            { return true }
 func (liveBus) Close() error               { return nil }
 func (liveBus) Signal(chan<- *dbus.Signal) {}
+func (liveBus) Context() context.Context   { return context.Background() }
 func (liveBus) AddMatchSignalContext(context.Context, ...dbus.MatchOption) error {
 	return nil
 }

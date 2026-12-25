@@ -517,7 +517,9 @@ The settings are read with `ReadOne`, or with `Read` on portals that predate
 it, which is remembered for the connection.
 
 Each window has its own session-bus connection, closed with the window. A bus
-that is missing or lost is dialled again at most once every 10 s.
+that is missing or lost is dialled again at most once every 10 s. No bus is
+started for it: with no `DBUS_SESSION_BUS_ADDRESS` and no socket in the runtime
+directory there is no portal.
 
 The web back-ends have no accent colour and no system font, and child windows do
 not implement it. The capability reports the mode; it does not restyle
