@@ -34,8 +34,20 @@ func (m *mutePortal) CallWithContext(ctx context.Context, method string, _ dbus.
 	return f.CallWithContext(ctx, method, 0, args...)
 }
 
+// liveBus is a bus connection that stays up and says nothing by itself.
+type liveBus struct{}
+
+func (liveBus) Connected() bool            { return true }
+func (liveBus) Close() error               { return nil }
+func (liveBus) Signal(chan<- *dbus.Signal) {}
+func (liveBus) Context() context.Context   { return context.Background() }
+func (liveBus) AddMatchSignalContext(context.Context, ...dbus.MatchOption) error {
+	return nil
+}
+
 // stubBus hands out one portal, once release is closed.
 type stubBus struct {
+	liveBus
 	portal  dbus.BusObject
 	release chan struct{}
 }
@@ -125,25 +137,26 @@ func TestSilentPortalKeepsTheLastReading(t *testing.T) {
 	}
 }
 
-// A session with no bus reads Unknown, and is not asked to connect again.
-func TestNoSessionBusIsTriedOnce(t *testing.T) {
+// A session with no bus reads Unknown, and is not asked to connect again before
+// appearanceRedial.
+func TestNoSessionBusIsNotRedialledEveryPoll(t *testing.T) {
 	portalTimes(t, 5*time.Second, time.Second)
 	old := connectSessionBus
 	t.Cleanup(func() { connectSessionBus = old })
 	var tries atomic.Int32
-	connectSessionBus = func() (*dbus.Conn, error) {
+	connectSessionBus = func(context.Context) (portalBus, error) {
 		tries.Add(1)
 		return nil, errors.New("no session bus")
 	}
 
 	// A failed connection hands out no portal object to call.
-	if obj, ok := (&portalConn{}).object(); ok || obj != nil {
+	if obj, ok := (&portalConn{}).object(context.Background()); ok || obj != nil {
 		t.Fatalf("a failed connection returned %v, %v", obj, ok)
 	}
 	tries.Store(0)
 
 	p := &portalConn{}
-	for range 2 {
+	for range 5 {
 		if got := p.appearance(); got != (Appearance{Unknown: true}) {
 			t.Fatalf("no bus read %+v", got)
 		}
@@ -151,6 +164,15 @@ func TestNoSessionBusIsTriedOnce(t *testing.T) {
 	}
 	if n := tries.Load(); n != 1 {
 		t.Errorf("connected %d times", n)
+	}
+	// Once the interval has passed, one more attempt.
+	p.triedAt = p.triedAt.Add(-appearanceRedial)
+	for range 5 {
+		p.appearance()
+		expire(p)
+	}
+	if n := tries.Load(); n != 2 {
+		t.Errorf("connected %d times after the interval", n)
 	}
 }
 
