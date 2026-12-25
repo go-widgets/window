@@ -269,7 +269,9 @@ func TestPortalChangeSignalIsReadBeforeThePoll(t *testing.T) {
 	m.set(1)
 	c := &fakeConn{portal: m}
 	dialFakeBus(t, c)
-	p := &portalConn{}
+	// Each signal is an interval after the one before.
+	var clock atomic.Int64
+	p := &portalConn{now: func() time.Time { return time.Unix(0, clock.Add(int64(appearanceSignalEvery))) }}
 	t.Cleanup(p.close)
 	if got := p.appearance(); got != (Appearance{Dark: true}) {
 		t.Fatalf("first read %+v", got)
@@ -426,6 +428,80 @@ func TestPortalIgnoresOtherSignals(t *testing.T) {
 	p.changed(settingChanged(appearanceNS))
 	if p.pending != nil {
 		t.Error("a read was started after close")
+	}
+}
+
+// A flood of signals reads once per appearanceSignalEvery, and the last change
+// of a burst is read when the interval ends.
+func TestPortalSignalReadsAreSpaced(t *testing.T) {
+	portalTimes(t, 5*time.Second, time.Minute)
+	m := &scriptPortal{}
+	m.set(1)
+	clock := time.Unix(1000, 0)
+	var waits []time.Duration
+	var later []func()
+	p := &portalConn{
+		bus: stubBus{portal: m},
+		now: func() time.Time { return clock },
+		after: func(d time.Duration, f func()) {
+			waits, later = append(waits, d), append(later, f)
+		},
+	}
+	t.Cleanup(p.close)
+	signal := func() { p.changed(settingChanged(appearanceNS)) }
+	const oneRead = 2 // color-scheme and accent-color
+	wantCalls := func(what string, reads int) {
+		t.Helper()
+		landed(t, p)
+		if got := len(m.calls()); got != reads*oneRead {
+			t.Fatalf("%s: %d calls, want %d", what, got, reads*oneRead)
+		}
+	}
+
+	signal()
+	wantCalls("the first signal", 1)
+
+	clock = clock.Add(100 * time.Millisecond)
+	m.set(2)
+	for range 100 {
+		signal()
+	}
+	wantCalls("a flood inside the interval", 1)
+	if len(later) != 1 || waits[0] != appearanceSignalEvery-100*time.Millisecond {
+		t.Fatalf("deferred reads after %v", waits)
+	}
+
+	clock = clock.Add(waits[0])
+	later[0]()
+	wantCalls("the end of the interval", 2)
+	if got := p.appearance(); got != (Appearance{}) {
+		t.Errorf("the last change of the flood was lost: %+v", got)
+	}
+
+	// The interval runs from the read that follows one in flight, too.
+	hold := make(chan struct{})
+	m.mu.Lock()
+	m.hold = hold
+	m.mu.Unlock()
+	clock = clock.Add(appearanceSignalEvery)
+	signal()
+	clock = clock.Add(appearanceSignalEvery)
+	signal()
+	clock = clock.Add(appearanceSignalEvery)
+	close(hold)
+	until(t, "the change during a read was not read", func() bool { return len(m.calls()) == 4*oneRead })
+	wantCalls("a change during a read", 4)
+	signal()
+	wantCalls("a signal right after it", 4)
+	if len(later) != 2 {
+		t.Fatalf("%d deferred reads, want 2", len(later))
+	}
+
+	p.close()
+	clock = clock.Add(appearanceSignalEvery)
+	later[1]()
+	if p.pending != nil {
+		t.Error("a deferred read started after close")
 	}
 }
 

@@ -52,6 +52,13 @@ type portalConn struct {
 	slow bool
 	// again says the settings changed while a read was in flight.
 	again bool
+	// signalled is when a signal last caused a read, and held says another
+	// signal waits for appearanceSignalEvery to have passed since.
+	signalled time.Time
+	held      bool
+	// now and after are time.Now and time.AfterFunc when nil.
+	now   func() time.Time
+	after func(time.Duration, func())
 	// life ends with the window: it bounds the reads and the connection.
 	life   context.Context
 	stop   context.CancelFunc
