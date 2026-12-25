@@ -17,6 +17,8 @@ import (
 	"time"
 
 	"github.com/go-widgets/android"
+	"github.com/go-widgets/painter"
+	"github.com/go-widgets/toolkit"
 )
 
 // hostScheme stands in for the Java host: it announces a surface, then every
@@ -105,6 +107,68 @@ func TestAndroidHostWithoutAScheme(t *testing.T) {
 	defer b.Close()
 	if got := b.(AppearanceReader).Appearance(); got != (Appearance{Unknown: true}) {
 		t.Errorf("read %+v", got)
+	}
+}
+
+// repaintingRoot asks for a repaint from Draw, once, when the system reads
+// dark: what a root that swaps its theme on a scheme change does.
+type repaintingRoot struct {
+	toolkit.Base
+	system   AppearanceReader
+	repaint  Repainter
+	asked    bool          // Draw goroutine only
+	returned chan struct{} // closed when that Repaint comes back
+	after    chan struct{} // a Draw after the one that asked
+}
+
+func (r *repaintingRoot) Draw(painter.Painter, *toolkit.Theme) {
+	switch {
+	case r.asked:
+		select {
+		case r.after <- struct{}{}:
+		default:
+		}
+	case r.system.Appearance().Dark:
+		r.asked = true
+		r.repaint.Repaint()
+		close(r.returned)
+	}
+}
+
+// Draw runs under the client's lock, so Repaint must not draw from the caller:
+// with go-widgets/android v0.17.0 it did, and the window froze on the first
+// scheme change.
+func TestAndroidHostRepaintFromDrawReturns(t *testing.T) {
+	host := hostScheme(t, android.ColorSchemeLight)
+	b, err := openAndroidHost(Config{Title: "t"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	root := &repaintingRoot{
+		system:   b.(AppearanceReader),
+		repaint:  b.(Repainter),
+		returned: make(chan struct{}),
+		after:    make(chan struct{}, 1),
+	}
+	ran := make(chan error, 1)
+	go func() { ran <- b.Run(root) }()
+	host <- android.ColorSchemeDark
+	// No Close on a failure: it would wait for the same lock and hang.
+	select {
+	case <-root.returned:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Repaint from Draw did not return")
+	}
+	select {
+	case <-root.after:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the repaint asked from Draw drew nothing")
+	}
+	b.Close()
+	select {
+	case <-ran:
+	case <-time.After(10 * time.Second):
+		t.Fatal("Run did not return after Close")
 	}
 }
 
