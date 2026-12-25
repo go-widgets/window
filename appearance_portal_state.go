@@ -5,6 +5,7 @@
 package window
 
 import (
+	"context"
 	"sync"
 	"time"
 )
@@ -12,8 +13,14 @@ import (
 // portalReading is what one read of the portal brought back.
 type portalReading struct {
 	ap Appearance
-	// answered is false when the read ran out of time: ap then says nothing.
-	answered bool
+	// scheme and accent say the portal replied for that setting; ap says
+	// nothing about one it did not reply for.
+	scheme, accent bool
+	// at is when the read finished and took how long it lasted; gaveUp says
+	// it ran out of time.
+	at     time.Time
+	took   time.Duration
+	gaveUp bool
 }
 
 // portalConn is where the desktop appearance reading is kept between polls.
@@ -23,19 +30,42 @@ type portalReading struct {
 // the D-Bus package it would otherwise name does not exist. The typed use is in
 // appearance_portal.go, which is built everywhere a session bus can exist.
 type portalConn struct {
-	// bus and tried belong to the read in flight, of which there is one at
-	// most; mu guards the rest.
-	bus   any
-	tried bool
+	// bus, tried, triedAt and oldRead belong to the read in flight, of which
+	// there is one at most; mu guards the rest.
+	bus any
+	// tried says a connection was attempted too recently, at triedAt, for
+	// another one.
+	tried   bool
+	triedAt time.Time
+	// oldRead says this connection's portal has no ReadOne.
+	oldRead bool
+	// run starts a connection's signal loop; nil starts a goroutine.
+	run func(loop func())
 
 	mu     sync.Mutex
 	cached Appearance
 	at     time.Time
 	// pending delivers the read in flight, nil when there is none.
 	pending chan portalReading
-	// silent says the portal last kept a caller waiting: no caller waits for
-	// it again until it answers.
-	silent bool
+	// slow says the portal last took longer than a caller waits: no caller
+	// waits for it again until it is that quick.
+	slow bool
+	// again says the settings changed while a read was in flight.
+	again bool
+	// life ends with the window: it bounds the reads and the connection.
+	life   context.Context
+	stop   context.CancelFunc
+	closed bool
+}
+
+// close ends the connection to the portal and the read in flight, for good.
+func (p *portalConn) close() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.closed, p.pending = true, nil
+	if p.stop != nil {
+		p.stop()
+	}
 }
 
 // The AppearanceReader capability for both Linux back-ends, forwarded to the

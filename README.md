@@ -509,9 +509,22 @@ poll in its `SetBounds` and report it.) X11, Wayland and GTK4 are not told of a
 switch, so an idle application draws no frame: poll on a timer, then invalidate
 what changes and `Repaint`.
 
-A portal that does not answer never holds the caller for more than about 200 ms,
-and not again on later polls: `Appearance()` returns the last reading, or
-`Unknown` without one, and picks the answer up once the portal gives it.
+A portal that is slow or does not answer holds the caller for about 200 ms
+once, not again on later polls: `Appearance()` returns the last reading, or
+`Unknown` without one. The portal's `SettingChanged` signal starts a read at
+once, so the next poll has the change. From a portal slower than 200 ms, a
+change shows at the first poll after its read is in: `Appearance()` never
+waits for it on the UI thread.
+
+A setting the portal does not have (`NotFound`), or an accent outside the 0..1
+range, counts as unset. A setting it fails to reply for keeps its last value.
+The settings are read with `ReadOne`, or with `Read` on portals that predate
+it, which is remembered for the connection.
+
+Each window has its own session-bus connection, closed with the window. A bus
+that is missing or lost is dialled again at most once every 10 s. No bus is
+started for it: with no `DBUS_SESSION_BUS_ADDRESS` and no socket in the runtime
+directory there is no portal.
 
 The web back-ends and Android have no accent colour and no system font, and
 child windows do not implement it. The capability reports the mode; it does not

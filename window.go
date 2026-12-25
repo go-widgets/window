@@ -563,6 +563,7 @@ func (w *Window) Close() error {
 		w.seg = nil
 	}
 	w.fbmu.Unlock()
+	w.portal.close()
 	return w.conn.Close()
 }
 

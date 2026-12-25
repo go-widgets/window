@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,7 +162,7 @@ func TestLiveX11PortalSilent(t *testing.T) {
 	}
 
 	w := &Window{}
-	// The bus is this test's own: dbus.SessionBus keeps the first one it met.
+	// A connection made beforehand, so that only the call is timed.
 	own, err := dbus.ConnectSessionBus()
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -179,12 +180,97 @@ func TestLiveX11PortalSilent(t *testing.T) {
 	// The call itself gives up on the real connection too.
 	select {
 	case r := <-w.portal.pending:
-		if r.answered {
-			t.Error("a call with no reply counted as answered")
+		if !r.gaveUp || r.scheme || r.accent {
+			t.Errorf("a call with no reply counted as answered: %+v", r)
 		}
 	case <-time.After(appearanceGiveUp + 10*time.Second):
 		t.Error("the call on the bus never gave up")
 	}
+}
+
+// changingPortal is a portal whose colour scheme is changed under its reader.
+type changingPortal struct{ scheme *atomic.Uint32 }
+
+func (s changingPortal) Read(ns, key string) (dbus.Variant, *dbus.Error) {
+	if ns == appearanceNS && key == keyColorScheme {
+		return dbus.MakeVariant(dbus.MakeVariant(s.scheme.Load())), nil
+	}
+	return dbus.Variant{}, dbus.NewError(errNotFound, nil)
+}
+
+// Over a real bus: a SettingChanged is read without a poll, a lost connection
+// is replaced by one that still hears it, and close closes the connection.
+func TestLiveX11PortalFollows(t *testing.T) {
+	if os.Getenv("WINDOW_X11_INTEGRATION") == "" {
+		t.Skip("set WINDOW_X11_INTEGRATION=1 to run the live portal proof")
+	}
+	conn := sessionBus(t)
+	s := changingPortal{scheme: &atomic.Uint32{}}
+	s.scheme.Store(1)
+	if err := conn.Export(s, dbus.ObjectPath(portalPath), portalSettings); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if _, err := conn.RequestName(portalService, dbus.NameFlagDoNotQueue); err != nil {
+		t.Fatalf("request name: %v", err)
+	}
+	redialEvery(t, 0)
+
+	w := &Window{}
+	t.Cleanup(w.portal.close)
+	if ap := w.Appearance(); ap != (Appearance{Dark: true}) {
+		t.Fatalf("first reading %+v", ap)
+	}
+	change := func(scheme uint32) Appearance {
+		s.scheme.Store(scheme)
+		if err := conn.Emit(dbus.ObjectPath(portalPath), portalSettings+"."+signalSettingChanged,
+			appearanceNS, keyColorScheme, dbus.MakeVariant(scheme)); err != nil {
+			t.Fatalf("emit: %v", err)
+		}
+		landed(t, &w.portal) // a read nothing polled for
+		return w.Appearance()
+	}
+	if ap := change(2); ap != (Appearance{}) {
+		t.Errorf("after the signal read %+v", ap)
+	}
+
+	// The same broadcast from a connection that does not own the portal's name
+	// is not delivered: the daemon matches the sender, so nothing is read.
+	impostor, err := dbus.Connect(os.Getenv("DBUS_SESSION_BUS_ADDRESS"))
+	if err != nil {
+		t.Fatalf("second connection: %v", err)
+	}
+	t.Cleanup(func() { _ = impostor.Close() })
+	lastRead := func() (time.Time, bool) {
+		w.portal.mu.Lock()
+		defer w.portal.mu.Unlock()
+		return w.portal.at, w.portal.pending != nil
+	}
+	at, _ := lastRead()
+	if err := impostor.Emit(dbus.ObjectPath(portalPath), portalSettings+"."+signalSettingChanged,
+		appearanceNS, keyColorScheme, dbus.MakeVariant(uint32(1))); err != nil {
+		t.Fatalf("emit: %v", err)
+	}
+	time.Sleep(500 * time.Millisecond)
+	if now, reading := lastRead(); reading || !now.Equal(at) {
+		t.Error("a signal from another sender started a read")
+	}
+
+	lost := w.portal.bus.(*dbus.Conn)
+	_ = lost.Close()
+	expire(&w.portal)
+	if ap := w.Appearance(); ap != (Appearance{}) {
+		t.Errorf("after the redial read %+v", ap)
+	}
+	own := w.portal.bus.(*dbus.Conn)
+	if own == lost || !own.Connected() {
+		t.Fatal("the lost connection was not replaced")
+	}
+	if ap := change(1); ap != (Appearance{Dark: true}) {
+		t.Errorf("the new connection's signal read %+v", ap)
+	}
+
+	w.portal.close()
+	until(t, "close left the connection open", func() bool { return !own.Connected() })
 }
 
 // A bus with nobody serving the portal is the common case on a minimal
