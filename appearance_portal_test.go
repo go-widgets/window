@@ -61,7 +61,7 @@ func TestPortalReadUnwrapsTheDoubleVariant(t *testing.T) {
 	obj := &fakePortal{values: map[string]interface{}{keyColorScheme: uint32(1)}}
 
 	ctx := context.Background()
-	got, ok := portalRead(ctx, obj, appearanceNS, keyColorScheme)
+	got, ok := portalRead(ctx, obj, appearanceNS, keyColorScheme, new(bool))
 	if !ok {
 		t.Fatal("read failed")
 	}
@@ -69,11 +69,11 @@ func TestPortalReadUnwrapsTheDoubleVariant(t *testing.T) {
 		t.Errorf("value = %#v, want uint32(1) — one unwrap too few leaves a variant", got.Value())
 	}
 
-	if _, ok := portalRead(ctx, obj, appearanceNS, "absent"); ok {
+	if _, ok := portalRead(ctx, obj, appearanceNS, "absent", new(bool)); ok {
 		t.Error("a missing key read as present")
 	}
 	failing := &fakePortal{err: errors.New("no portal")}
-	if _, ok := portalRead(ctx, failing, appearanceNS, keyColorScheme); ok {
+	if _, ok := portalRead(ctx, failing, appearanceNS, keyColorScheme, new(bool)); ok {
 		t.Error("a failed call read as present")
 	}
 }
@@ -96,7 +96,7 @@ func TestReadAppearanceColourScheme(t *testing.T) {
 		if tc.scheme != nil {
 			values[keyColorScheme] = tc.scheme
 		}
-		ap := appearanceFrom(context.Background(), &fakePortal{values: values}).ap
+		ap := appearanceFrom(context.Background(), &fakePortal{values: values}, new(bool)).ap
 		if ap.Dark != tc.dark || ap.Unknown != tc.unknown {
 			t.Errorf("color-scheme %#v gave Dark=%v Unknown=%v, want %v %v",
 				tc.scheme, ap.Dark, ap.Unknown, tc.dark, tc.unknown)
@@ -112,7 +112,7 @@ func TestReadAppearanceAccent(t *testing.T) {
 		keyAccentColour: []interface{}{1.0, 0.5, 0.0},
 	}}
 	ctx := context.Background()
-	ap := appearanceFrom(ctx, withAccent).ap
+	ap := appearanceFrom(ctx, withAccent, new(bool)).ap
 	if !ap.HasAccent {
 		t.Fatal("an accent was reported as absent")
 	}
@@ -121,7 +121,7 @@ func TestReadAppearanceAccent(t *testing.T) {
 	}
 
 	none := &fakePortal{values: map[string]interface{}{}}
-	if appearanceFrom(ctx, none).ap.HasAccent {
+	if appearanceFrom(ctx, none, new(bool)).ap.HasAccent {
 		t.Error("no accent setting was reported as having one")
 	}
 
@@ -129,13 +129,13 @@ func TestReadAppearanceAccent(t *testing.T) {
 	wrong := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, "green", 0.0},
 	}}
-	if appearanceFrom(ctx, wrong).ap.HasAccent {
+	if appearanceFrom(ctx, wrong, new(bool)).ap.HasAccent {
 		t.Error("a malformed accent was accepted")
 	}
 	short := &fakePortal{values: map[string]interface{}{
 		keyAccentColour: []interface{}{1.0, 0.5},
 	}}
-	if appearanceFrom(ctx, short).ap.HasAccent {
+	if appearanceFrom(ctx, short, new(bool)).ap.HasAccent {
 		t.Error("a two-component accent was accepted")
 	}
 
@@ -154,23 +154,29 @@ func TestReadAppearanceAccent(t *testing.T) {
 	}
 }
 
-// A portal too old for ReadOne is read with Read; any other refusal is final.
+// A portal too old for ReadOne is read with Read, and not asked for ReadOne
+// again; any other refusal is final.
 func TestPortalReadFallsBackToRead(t *testing.T) {
 	ctx := context.Background()
 	old := &fakePortal{
 		values:    map[string]interface{}{keyColorScheme: uint32(2)},
 		noReadOne: dbus.Error{Name: errUnknownMethod},
 	}
-	got, ok := portalRead(ctx, old, appearanceNS, keyColorScheme)
+	var oldRead bool
+	got, ok := portalRead(ctx, old, appearanceNS, keyColorScheme, &oldRead)
 	if n, _ := got.Value().(uint32); !ok || n != 2 || old.calls != 2 {
 		t.Errorf("an old portal gave %#v, %v after %d calls", got.Value(), ok, old.calls)
+	}
+	got, ok = portalRead(ctx, old, appearanceNS, keyColorScheme, &oldRead)
+	if n, _ := got.Value().(uint32); !ok || n != 2 || old.calls != 3 {
+		t.Errorf("asked again, an old portal gave %#v, %v after %d calls", got.Value(), ok, old.calls)
 	}
 
 	refusing := &fakePortal{
 		values:    old.values,
-		noReadOne: dbus.Error{Name: "org.freedesktop.portal.Error.NotFound"},
+		noReadOne: dbus.Error{Name: "org.freedesktop.DBus.Error.AccessDenied"},
 	}
-	if _, ok := portalRead(ctx, refusing, appearanceNS, keyColorScheme); ok || refusing.calls != 1 {
+	if _, ok := portalRead(ctx, refusing, appearanceNS, keyColorScheme, new(bool)); ok || refusing.calls != 1 {
 		t.Errorf("a refusal was read %v after %d calls", ok, refusing.calls)
 	}
 }
@@ -201,11 +207,11 @@ func TestAppearanceIsCached(t *testing.T) {
 // storm, no crash.
 func TestAppearanceWithoutAPortal(t *testing.T) {
 	w := &Window{}
-	w.portal.tried = true
+	w.portal.tried, w.portal.triedAt = true, time.Now()
 	if got := w.Appearance(); got != (Appearance{Unknown: true}) {
 		t.Errorf("a desktop with no portal reported %+v", got)
 	}
-	if _, ok := w.portal.object(); ok {
+	if _, ok := w.portal.object(context.Background()); ok {
 		t.Error("a failed connection was retried")
 	}
 }
@@ -216,7 +222,9 @@ func TestAppearanceWithoutAPortal(t *testing.T) {
 // leave a sway session reading light on a dark desktop.
 func TestBothLinuxBackendsReadTheSamePortal(t *testing.T) {
 	x, wl := &Window{}, &wlWindow{}
-	x.portal.tried, wl.portal.tried = true, true // no bus on either
+	for _, p := range []*portalConn{&x.portal, &wl.portal} {
+		p.tried, p.triedAt = true, time.Now() // no bus on either
+	}
 
 	if got := wl.Appearance(); got.Dark || got.HasAccent {
 		t.Errorf("wayland with no portal reported %+v", got)

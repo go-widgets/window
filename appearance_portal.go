@@ -38,7 +38,10 @@ const (
 	keyColorScheme  = "color-scheme"
 	keyAccentColour = "accent-color"
 
+	signalSettingChanged = "SettingChanged"
+
 	errUnknownMethod = "org.freedesktop.DBus.Error.UnknownMethod"
+	errNotFound      = "org.freedesktop.portal.Error.NotFound"
 )
 
 // appearanceCacheFor is how long a reading is reused.
@@ -54,21 +57,54 @@ const appearanceCacheFor = 500 * time.Millisecond
 // Appearance is read from a UI thread, and the portal is another process that
 // may be slow or never answer. So the read runs beside the caller: the caller
 // waits appearanceWait for it at most, and not at all once the portal is found
-// slower than that, a reading then showing one poll later; the read itself
-// gives up after appearanceGiveUp, and a later poll starts another.
+// slower than that, a reading then showing at the first poll after it is in;
+// the read itself gives up after appearanceGiveUp, and a later poll starts
+// another. A session bus that is missing or lost is dialled again at most once
+// per appearanceRedial.
 var (
 	appearanceWait   = 200 * time.Millisecond
 	appearanceGiveUp = 2 * time.Second
+	appearanceRedial = 10 * time.Second
 
-	connectSessionBus = dbus.SessionBus
+	connectSessionBus = dialSessionBus
 )
 
+// portalBus is what is asked of the session bus: *dbus.Conn.
+type portalBus interface {
+	Object(dest string, path dbus.ObjectPath) dbus.BusObject
+	Connected() bool
+	Close() error
+	Signal(ch chan<- *dbus.Signal)
+	AddMatchSignalContext(ctx context.Context, options ...dbus.MatchOption) error
+}
+
+// dialSessionBus makes a connection of the window's own, closed when life ends:
+// the one godbus shares cannot be closed with a window. The handshake has
+// appearanceGiveUp to finish.
+func dialSessionBus(life context.Context) (portalBus, error) {
+	ctx, cancel := context.WithCancel(life)
+	bound := time.AfterFunc(appearanceGiveUp, cancel)
+	conn, err := dbus.ConnectSessionBus(dbus.WithContext(ctx))
+	bound.Stop()
+	if err != nil {
+		cancel()
+		return nil, err
+	}
+	return conn, nil
+}
+
 // appearance reads the desktop's colour scheme and accent colour, cached. A
-// setting the portal does not reply for keeps what was last read, or is Unknown
-// (no accent) without one.
+// setting the portal says it does not have is unset; one it fails to reply for
+// keeps what was last read, or is Unknown (no accent) without one.
 func (p *portalConn) appearance() Appearance {
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.closed {
+		if p.at.IsZero() {
+			return Appearance{Unknown: true}
+		}
+		return p.cached
+	}
 	if p.pending == nil {
 		if !p.at.IsZero() && time.Since(p.at) < appearanceCacheFor {
 			return p.cached
@@ -99,11 +135,15 @@ func (p *portalConn) appearance() Appearance {
 func (p *portalConn) start() chan portalReading {
 	done := make(chan portalReading, 1)
 	giveUp := appearanceGiveUp
+	if p.life == nil {
+		p.life, p.stop = context.WithCancel(context.Background())
+	}
+	life := p.life
 	go func() {
 		began := time.Now()
-		ctx, cancel := context.WithTimeout(context.Background(), giveUp)
+		ctx, cancel := context.WithTimeout(life, giveUp)
 		defer cancel()
-		r := p.read(ctx)
+		r := p.read(life, ctx)
 		r.at, r.gaveUp = time.Now(), ctx.Err() != nil
 		r.took = r.at.Sub(began)
 		done <- r
@@ -124,31 +164,79 @@ func (p *portalConn) settle(r portalReading) Appearance {
 		p.cached.Accent, p.cached.HasAccent = r.ap.Accent, r.ap.HasAccent
 	}
 	p.at = r.at
+	if p.again {
+		p.again, p.pending = false, p.start()
+	}
 	return p.cached
 }
 
-func (p *portalConn) read(ctx context.Context) portalReading {
-	obj, ok := p.object()
+// watch reads the settings again as soon as the portal says one has changed, so
+// that the answer is there for the next poll. The goroutine ends when the
+// connection closes, which closes the channel.
+func (p *portalConn) watch(life context.Context, bus portalBus) {
+	signals := make(chan *dbus.Signal, 8)
+	bus.Signal(signals)
+	go func() {
+		for s := range signals {
+			p.changed(s)
+		}
+	}()
+	// A refusal leaves the changes to the polls.
+	ctx, cancel := context.WithTimeout(life, appearanceGiveUp)
+	defer cancel()
+	_ = bus.AddMatchSignalContext(ctx,
+		dbus.WithMatchSender(portalService),
+		dbus.WithMatchObjectPath(dbus.ObjectPath(portalPath)),
+		dbus.WithMatchInterface(portalSettings),
+		dbus.WithMatchMember(signalSettingChanged))
+}
+
+// changed starts a read for a change of an appearance setting. The value the
+// signal carries is not used: the read is what says it.
+func (p *portalConn) changed(s *dbus.Signal) {
+	if s.Name != portalSettings+"."+signalSettingChanged || len(s.Body) == 0 || s.Body[0] != appearanceNS {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closed {
+		return
+	}
+	if p.pending == nil {
+		p.pending = p.start()
+		return
+	}
+	select {
+	case <-p.pending:
+		// Read before the change, and not collected yet.
+		p.pending = p.start()
+	default:
+		p.again = true
+	}
+}
+
+func (p *portalConn) read(life, ctx context.Context) portalReading {
+	obj, ok := p.object(life)
 	if !ok {
 		return portalReading{}
 	}
-	return appearanceFrom(ctx, obj)
+	return appearanceFrom(ctx, obj, &p.oldRead)
 }
 
 // appearanceFrom is the reading itself, separated from the connecting so it can
 // be exercised against a portal that is not a desktop.
-func appearanceFrom(ctx context.Context, obj dbus.BusObject) portalReading {
+func appearanceFrom(ctx context.Context, obj dbus.BusObject, oldRead *bool) portalReading {
 	r := portalReading{ap: Appearance{Unknown: true}}
 	// color-scheme: 0 no preference, 1 prefer dark, 2 prefer light. Anything
 	// else is a newer spec than this code, and "no preference" is the honest
 	// reading of a value we do not understand.
-	v, ok := portalRead(ctx, obj, appearanceNS, keyColorScheme)
+	v, ok := portalRead(ctx, obj, appearanceNS, keyColorScheme, oldRead)
 	if r.scheme = ok; ok {
 		if n, ok := v.Value().(uint32); ok && (n == 1 || n == 2) {
 			r.ap.Dark, r.ap.Unknown = n == 1, false
 		}
 	}
-	v, ok = portalRead(ctx, obj, appearanceNS, keyAccentColour)
+	v, ok = portalRead(ctx, obj, appearanceNS, keyAccentColour, oldRead)
 	if r.accent = ok; ok {
 		r.ap.Accent, r.ap.HasAccent = accentColour(v.Value())
 	}
@@ -174,40 +262,51 @@ func accentColour(value any) (color.RGBA, bool) {
 	return color.RGBA{R: c[0], G: c[1], B: c[2], A: 255}, true
 }
 
-// objectBus is what is asked of the session bus: *dbus.Conn.
-type objectBus interface {
-	Object(dest string, path dbus.ObjectPath) dbus.BusObject
-}
-
-// object returns the portal, connecting once. A failure is remembered: a desktop
-// without a portal will not grow one while the window is open, and retrying
-// every poll would spend a connection attempt per frame proving it.
-func (p *portalConn) object() (dbus.BusObject, bool) {
-	bus, _ := p.bus.(objectBus)
+// object returns the portal, connecting if there is no live connection. A
+// failed or lost one is dialled again, but not before appearanceRedial: a
+// desktop without a bus must not spend a connection attempt per poll proving it.
+func (p *portalConn) object(life context.Context) (dbus.BusObject, bool) {
+	bus, _ := p.bus.(portalBus)
+	if bus != nil && !bus.Connected() {
+		_ = bus.Close()
+		bus, p.bus = nil, nil
+	}
 	if bus == nil {
+		if p.tried && time.Since(p.triedAt) >= appearanceRedial {
+			p.tried = false
+		}
 		if p.tried {
 			return nil, false
 		}
-		p.tried = true
-		conn, err := connectSessionBus()
+		p.tried, p.triedAt = true, time.Now()
+		conn, err := connectSessionBus(life)
 		if err != nil {
 			return nil, false
 		}
 		bus, p.bus = conn, conn
+		p.oldRead = false
+		p.watch(life, conn)
 	}
 	return bus.Object(portalService, dbus.ObjectPath(portalPath)), true
 }
 
 // portalRead reads one setting with Settings.ReadOne, or with the deprecated
-// Read on a portal too old to have it. Read wraps the setting's variant in the
-// method's one, so that unwrapping only once yields a dbus.Variant where a value
-// was expected; ReadOne does not.
-func portalRead(ctx context.Context, obj dbus.BusObject, ns, key string) (dbus.Variant, bool) {
+// Read on a portal too old to have it, which oldRead remembers. Read wraps the
+// setting's variant in the method's one, so that unwrapping only once yields a
+// dbus.Variant where a value was expected; ReadOne does not. A setting the
+// portal does not have is a reply with no value.
+func portalRead(ctx context.Context, obj dbus.BusObject, ns, key string, oldRead *bool) (dbus.Variant, bool) {
 	var outer dbus.Variant
-	err := obj.CallWithContext(ctx, portalSettings+".ReadOne", 0, ns, key).Store(&outer)
-	var refused dbus.Error
-	if errors.As(err, &refused) && refused.Name == errUnknownMethod {
+	var err error
+	if !*oldRead {
+		err = obj.CallWithContext(ctx, portalSettings+".ReadOne", 0, ns, key).Store(&outer)
+		*oldRead = refusedAs(err, errUnknownMethod)
+	}
+	if *oldRead {
 		err = obj.CallWithContext(ctx, portalSettings+".Read", 0, ns, key).Store(&outer)
+	}
+	if refusedAs(err, errNotFound) {
+		return dbus.Variant{}, true
 	}
 	if err != nil {
 		return dbus.Variant{}, false
@@ -216,6 +315,12 @@ func portalRead(ctx context.Context, obj dbus.BusObject, ns, key string) (dbus.V
 		return inner, true
 	}
 	return outer, true
+}
+
+// refusedAs reports whether err is the D-Bus error of that name.
+func refusedAs(err error, name string) bool {
+	var refused dbus.Error
+	return errors.As(err, &refused) && refused.Name == name
 }
 
 // unitByte maps a colour component, already known to be in 0..1, to 0..255.

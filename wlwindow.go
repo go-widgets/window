@@ -802,6 +802,7 @@ func (w *wlWindow) Close() error {
 		w.pool = nil
 	}
 	w.fbmu.Unlock()
+	w.portal.close()
 	return w.conn.Close()
 }
 

@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -161,7 +162,7 @@ func TestLiveX11PortalSilent(t *testing.T) {
 	}
 
 	w := &Window{}
-	// The bus is this test's own: dbus.SessionBus keeps the first one it met.
+	// A connection made beforehand, so that only the call is timed.
 	own, err := dbus.ConnectSessionBus()
 	if err != nil {
 		t.Fatalf("connect: %v", err)
@@ -185,6 +186,69 @@ func TestLiveX11PortalSilent(t *testing.T) {
 	case <-time.After(appearanceGiveUp + 10*time.Second):
 		t.Error("the call on the bus never gave up")
 	}
+}
+
+// changingPortal is a portal whose colour scheme is changed under its reader.
+type changingPortal struct{ scheme *atomic.Uint32 }
+
+func (s changingPortal) Read(ns, key string) (dbus.Variant, *dbus.Error) {
+	if ns == appearanceNS && key == keyColorScheme {
+		return dbus.MakeVariant(dbus.MakeVariant(s.scheme.Load())), nil
+	}
+	return dbus.Variant{}, dbus.NewError(errNotFound, nil)
+}
+
+// Over a real bus: a SettingChanged is read without a poll, a lost connection
+// is replaced by one that still hears it, and close closes the connection.
+func TestLiveX11PortalFollows(t *testing.T) {
+	if os.Getenv("WINDOW_X11_INTEGRATION") == "" {
+		t.Skip("set WINDOW_X11_INTEGRATION=1 to run the live portal proof")
+	}
+	conn := sessionBus(t)
+	s := changingPortal{scheme: &atomic.Uint32{}}
+	s.scheme.Store(1)
+	if err := conn.Export(s, dbus.ObjectPath(portalPath), portalSettings); err != nil {
+		t.Fatalf("export: %v", err)
+	}
+	if _, err := conn.RequestName(portalService, dbus.NameFlagDoNotQueue); err != nil {
+		t.Fatalf("request name: %v", err)
+	}
+	redialEvery(t, 0)
+
+	w := &Window{}
+	t.Cleanup(w.portal.close)
+	if ap := w.Appearance(); ap != (Appearance{Dark: true}) {
+		t.Fatalf("first reading %+v", ap)
+	}
+	change := func(scheme uint32) Appearance {
+		s.scheme.Store(scheme)
+		if err := conn.Emit(dbus.ObjectPath(portalPath), portalSettings+"."+signalSettingChanged,
+			appearanceNS, keyColorScheme, dbus.MakeVariant(scheme)); err != nil {
+			t.Fatalf("emit: %v", err)
+		}
+		landed(t, &w.portal) // a read nothing polled for
+		return w.Appearance()
+	}
+	if ap := change(2); ap != (Appearance{}) {
+		t.Errorf("after the signal read %+v", ap)
+	}
+
+	lost := w.portal.bus.(*dbus.Conn)
+	_ = lost.Close()
+	expire(&w.portal)
+	if ap := w.Appearance(); ap != (Appearance{}) {
+		t.Errorf("after the redial read %+v", ap)
+	}
+	own := w.portal.bus.(*dbus.Conn)
+	if own == lost || !own.Connected() {
+		t.Fatal("the lost connection was not replaced")
+	}
+	if ap := change(1); ap != (Appearance{Dark: true}) {
+		t.Errorf("the new connection's signal read %+v", ap)
+	}
+
+	w.portal.close()
+	until(t, "close left the connection open", func() bool { return !own.Connected() })
 }
 
 // A bus with nobody serving the portal is the common case on a minimal

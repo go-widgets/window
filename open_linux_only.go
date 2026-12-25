@@ -48,6 +48,12 @@ type gtkBackend struct {
 // GTK 4.20 (gtk-interface-color-scheme).
 func (b gtkBackend) Appearance() Appearance { return b.portal.appearance() }
 
+// Close closes the window and the connection Appearance reads through.
+func (b gtkBackend) Close() error {
+	b.portal.close()
+	return gtkErr(b.Window.Close())
+}
+
 // SystemFontTTF implements [AppearanceReader]: there is no font file to hand
 // over.
 func (b gtkBackend) SystemFontTTF() ([]byte, error) { return nil, errNoSystemFont }
