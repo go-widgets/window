@@ -8,6 +8,7 @@ package window
 
 import (
 	"context"
+	"errors"
 	"image/color"
 	"runtime"
 	"strings"
@@ -103,7 +104,11 @@ func dialFakeBus(t *testing.T, conns ...*fakeConn) *atomic.Int32 {
 	t.Cleanup(func() { connectSessionBus = old })
 	dials := &atomic.Int32{}
 	connectSessionBus = func(life context.Context) (portalBus, error) {
-		c := conns[dials.Add(1)-1]
+		n := int(dials.Add(1))
+		if n > len(conns) {
+			return nil, errors.New("no more connections")
+		}
+		c := conns[n-1]
 		context.AfterFunc(life, func() { _ = c.Close() })
 		return c, nil
 	}
@@ -354,6 +359,15 @@ func TestPortalCloseLeavesNothing(t *testing.T) {
 	read.close()
 	if got := read.appearance(); got != (Appearance{Dark: true}) {
 		t.Errorf("after close the last reading was %+v", got)
+	}
+}
+
+// A bus that cannot be connected to is an error and no connection, not a nil
+// *dbus.Conn that passes for one.
+func TestPortalDialFailureIsNoBus(t *testing.T) {
+	t.Setenv("DBUS_SESSION_BUS_ADDRESS", "unix:path=/nonexistent/bus")
+	if bus, err := dialSessionBus(context.Background()); err == nil || bus != nil {
+		t.Errorf("dialling no bus answered %v, %v", bus, err)
 	}
 }
 
