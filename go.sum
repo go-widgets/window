@@ -5,6 +5,8 @@ github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707/go.mod h1:qssHWj6
 github.com/dsnet/golib v0.0.0-20171103203638-1ea166775780/go.mod h1:Lj+Z9rebOhdfkVLjJ8T6VcRQv3SXugXy999NBtR9aFY=
 github.com/ebitengine/purego v0.11.3 h1:OB+JLpdm7ioymhyA+6s5kbb/uOuYycAgL8NNTFc5MLg=
 github.com/ebitengine/purego v0.11.3/go.mod h1:DCHPP08djqhNSoTfImcnHYQRZmd0qhakvrozqaEYhGQ=
+github.com/go-aosp/hostenv v0.1.0 h1:x7PBoDnOv7mVH0gHp+5lt4KpDnWKaDJUdf+F7d8yLxc=
+github.com/go-aosp/hostenv v0.1.0/go.mod h1:mWc4s7Uu3u7llG9nqLwKeDloRx0Ef/oUBDaNlmQhuzQ=
 github.com/go-appdirs/outdir v0.3.0 h1:oqVLh83JrPdfh+FEUYmDwevp3oV1xC1qV2LxTmZn5L4=
 github.com/go-appdirs/outdir v0.3.0/go.mod h1:NXh7y7uVjrhGjUmoWb+JuQITVCs7Bj+PrRn/aNCBkb4=
 github.com/go-crdt/crdt v0.59.0 h1:2gp9+qVo6zN4Y5A6fUKkHufZjJGUJQZ2R4xecDrO0xQ=
@@ -51,8 +53,8 @@ github.com/go-simd/floats v0.44.0 h1:b7ughhWiiKUSKnTp9ygpGJbiA/VThMOIhqGQlkgXMJo
 github.com/go-simd/floats v0.44.0/go.mod h1:Aq5a6oY5pUqm9Hpi+iV2nrNmaaUb0rwHvUHIerXWSvA=
 github.com/go-typeset/bidi v0.3.1 h1:fsTa0b9txt2SkH7M55EZ06+q3N9C4O0Oerf+SPLLGFs=
 github.com/go-typeset/bidi v0.3.1/go.mod h1:ct3cmYT8Qt1FGJQ+2QaakrUxqaP4ZysgdQQg2ym5+Xo=
-github.com/go-widgets/android v0.16.0 h1:XZcVp5c67B4mDHF6g3kccg1gCWiHjCUltR2jECnXBy0=
-github.com/go-widgets/android v0.16.0/go.mod h1:jgUuRKxDTGIGpgzb5rnImlfYZLZBai32v8WPwXSwxOo=
+github.com/go-widgets/android v0.18.0 h1:nbUTM6Psn2fk65yZoEzrV6smoSOPWX3kl/9rUf5ZP6A=
+github.com/go-widgets/android v0.18.0/go.mod h1:5yhQEmFlp1TyNcdIHLZL2zbELFqWLZ0EZ+xivEUYVGk=
 github.com/go-widgets/gpupainter v0.4.0 h1:0vCn1fdCmKzY9HvA7ZIvuShTaMez/4J1boFmoPIwfyc=
 github.com/go-widgets/gpupainter v0.4.0/go.mod h1:FsiQjTB+EbxOprUMPqExALrzSyrNta3wTKbpA8dbfUM=
 github.com/go-widgets/mvvm v0.15.0 h1:VvZiLB7gm+5CIEeQH3GNI53ytUndzOznT/fJvaG8hOQ=

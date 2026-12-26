@@ -280,6 +280,10 @@ the application. Set means an APK, and the host is dialled. Unset means a shell
 Linux path is both right and available, so `Open` falls through to it. One
 binary serves both, chosen by what is actually there rather than by a build tag.
 
+The `Backend` that `Open` returns there wraps the `*android.Client` and keeps its
+methods (`SetTheme`, `Insets`, `Density`, …), adding `AppearanceReader`. A type
+assertion to `*android.Client` itself no longer holds.
+
 ⚠ **`android/arm64` is the only Android target Go links CGO-free**; `arm`,
 `amd64` and `386` all require external cgo linking. CI asserts both halves of
 that — the one that works and the three that do not — so the day Go widens it,
@@ -495,10 +499,11 @@ is published. It is cheap enough to poll: compare with the last reading.
 | X11, Wayland, GTK4 | XDG desktop portal `org.freedesktop.appearance` `color-scheme` (0 and unrecognised values are `Unknown`) | when polled, read at most twice a second |
 | browser tab | `matchMedia("(prefers-color-scheme: dark)")`; `light` also means "no active preference" | yes: the `change` event redraws the tab |
 | wasmbox client | the compositor: `color_scheme` (`"dark"` or `"light"`) in `welcome`, then `{type:"appearance", color_scheme}` on change | yes: the message redraws the client. A compositor that sends neither reads `Unknown` |
+| Android host | the system setting the host announces; one that announces none reads `Unknown` | yes: a switch repaints the window |
 | macOS, Windows | the platform's own setting | see those back-ends |
 
-Polling in a widget's `Draw` is enough on the two web back-ends: a switch
-redraws the whole window, an idle `scene.HostRoot` included. (A custom
+Polling in a widget's `Draw` is enough on the two web back-ends and on Android: a
+switch redraws the whole window, an idle `scene.HostRoot` included. (A custom
 `DamageRenderer` root without `Invalidate` and `Children` is given no damage:
 poll in its `SetBounds` and report it.) X11, Wayland and GTK4 are not told of a
 switch, so an idle application draws no frame: poll on a timer, then invalidate
@@ -507,7 +512,8 @@ what changes and `Repaint`.
 A portal that is slow or does not answer holds the caller for about 200 ms
 once, not again on later polls: `Appearance()` returns the last reading, or
 `Unknown` without one. The portal's `SettingChanged` signal starts a read at
-once, so the next poll has the change. From a portal slower than 200 ms, a
+once, so the next poll has the change; signals cause at most one read per
+500 ms, and the last change of a burst is read when that time is up. From a portal slower than 200 ms, a
 change shows at the first poll after its read is in: `Appearance()` never
 waits for it on the UI thread.
 
@@ -521,10 +527,10 @@ that is missing or lost is dialled again at most once every 10 s. No bus is
 started for it: with no `DBUS_SESSION_BUS_ADDRESS` and no socket in the runtime
 directory there is no portal.
 
-The web back-ends have no accent colour and no system font, and child windows do
-not implement it. The capability reports the mode; it does not restyle
-anything: a back-end's background stays the `Config.Theme` it was opened with.
-Android does not implement it in this module.
+The web back-ends and Android have no accent colour and no system font, and
+child windows do not implement it. The capability reports the mode; it does not
+restyle anything: a back-end's background stays the `Config.Theme` it was opened
+with. (On Android, `SetTheme` changes it.)
 
 ### Results from other goroutines
 

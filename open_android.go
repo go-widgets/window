@@ -10,7 +10,6 @@ import (
 	"os"
 
 	"github.com/go-widgets/android"
-	"github.com/go-widgets/toolkit"
 )
 
 // Open returns a live window on Android, which is TWO environments wearing one
@@ -32,12 +31,10 @@ func Open(cfg Config) (Backend, error) {
 	if os.Getenv(android.EnvSocket) == "" {
 		return openDisplayServer(cfg)
 	}
+	// openAndroidHost refuses HideOnClose too, where a Linux test reaches it.
+	// This copy stays beside it: it is published, and no refusal is removed.
 	if err := refuseHideOnClose(cfg, "Android"); err != nil {
 		return nil, err
 	}
-	theme := cfg.Theme
-	if theme == nil {
-		theme = toolkit.DefaultDark()
-	}
-	return android.Dial(cfg.Title, theme)
+	return openAndroidHost(cfg)
 }

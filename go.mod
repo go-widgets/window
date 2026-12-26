@@ -14,7 +14,7 @@ require (
 	github.com/go-macos/virtualdisplay v0.5.0
 	github.com/go-mswin/win32 v0.8.0
 	github.com/go-opentype/opentype v0.27.0
-	github.com/go-widgets/android v0.16.0
+	github.com/go-widgets/android v0.18.0
 	github.com/go-widgets/gpupainter v0.4.0
 	github.com/go-widgets/painter v0.22.0
 	github.com/go-widgets/textinput v0.1.1
@@ -27,6 +27,7 @@ require (
 
 require (
 	github.com/dsnet/compress v0.0.2-0.20230904184137-39efe44ab707 // indirect
+	github.com/go-aosp/hostenv v0.1.0 // indirect
 	github.com/go-crdt/crdt v0.59.0 // indirect
 	github.com/go-gfx/gfx v0.45.0 // indirect
 	github.com/go-gfx/vulkan v0.3.0 // indirect

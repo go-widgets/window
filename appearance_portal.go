@@ -54,6 +54,10 @@ const (
 // what it costs.
 const appearanceCacheFor = 500 * time.Millisecond
 
+// appearanceSignalEvery is the least time between two reads that signals cause:
+// a session peer sending them in a flood costs no more than polling does.
+const appearanceSignalEvery = 500 * time.Millisecond
+
 // Appearance is read from a UI thread, and the portal is another process that
 // may be slow or never answer. So the read runs beside the caller: the caller
 // waits appearanceWait for it at most, and not at all once the portal is found
@@ -191,6 +195,7 @@ func (p *portalConn) settle(r portalReading) Appearance {
 	}
 	p.at = r.at
 	if p.again {
+		p.signalled = p.clock()
 		p.again, p.pending = false, p.start()
 	}
 	return p.cached
@@ -242,6 +247,38 @@ func (p *portalConn) listen(signals <-chan *dbus.Signal, gone <-chan struct{}) (
 	}
 }
 
+// hold says it is too soon after the last read a signal caused to start one,
+// and sees that s is taken in again when it no longer is: the last change of a
+// burst is read. p.mu is held.
+func (p *portalConn) hold(s *dbus.Signal) bool {
+	wait := p.signalled.Add(appearanceSignalEvery).Sub(p.clock())
+	if wait <= 0 {
+		p.signalled = p.clock()
+		return false
+	}
+	if !p.held {
+		p.held = true
+		after := p.after
+		if after == nil {
+			after = func(d time.Duration, f func()) { time.AfterFunc(d, f) }
+		}
+		after(wait, func() {
+			p.mu.Lock()
+			p.held = false
+			p.mu.Unlock()
+			p.changed(s)
+		})
+	}
+	return true
+}
+
+func (p *portalConn) clock() time.Time {
+	if p.now != nil {
+		return p.now()
+	}
+	return time.Now()
+}
+
 // changed starts a read for a change of an appearance setting. The value the
 // signal carries is not used: the read is what says it. The sender is the bus
 // daemon's to check (s.Sender is a unique name, not portalService); a signal
@@ -258,6 +295,9 @@ func (p *portalConn) changed(s *dbus.Signal) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closed {
+		return
+	}
+	if p.hold(s) {
 		return
 	}
 	if p.pending == nil {

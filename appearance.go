@@ -37,9 +37,9 @@ type Appearance struct {
 // with a lifetime. It never waits long for the desktop: see the README for a
 // portal that does not answer.
 //
-// Where to ask depends on who draws. The web back-ends redraw the whole window
-// on a switch, a retained scene.HostRoot included, so asking in a widget's Draw
-// is enough there. X11, Wayland and GTK4 are not told of a switch and draw no
+// Where to ask depends on who draws. The web back-ends and Android redraw the
+// whole window on a switch, a retained scene.HostRoot included, so asking in a
+// widget's Draw is enough there. X11, Wayland and GTK4 are not told of a switch and draw no
 // frame for it: an idle app asks on a timer, then invalidates and repaints.
 //
 // SystemFontTTF is separate precisely because it is NOT cheap: the macOS system
@@ -51,11 +51,12 @@ type Appearance struct {
 // Implemented by macOS (Cocoa), Windows (the registry's personalisation keys),
 // the X11, Wayland and GTK4 back-ends, which read the same XDG desktop portal
 // (the desktop look is not a property of the display server carrying the
-// pixels), and both web back-ends: a browser tab follows the
+// pixels), both web back-ends, and the Android host: a browser tab follows the
 // prefers-color-scheme media query, a wasmdesk/wasmbox client follows what the
-// compositor tells it. The web back-ends have no accent colour and no system
-// font. Secondary windows (Child) do not implement it: the look is a property of
-// the session, so ask the window that opened them.
+// compositor tells it, an Android application what its host announces. The web
+// back-ends and Android have no accent colour and no system font. Secondary
+// windows (Child) do not implement it: the look is a property of the session, so
+// ask the window that opened them.
 type AppearanceReader interface {
 	Appearance() Appearance
 	SystemFontTTF() ([]byte, error)
