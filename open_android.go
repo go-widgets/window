@@ -31,5 +31,10 @@ func Open(cfg Config) (Backend, error) {
 	if os.Getenv(android.EnvSocket) == "" {
 		return openDisplayServer(cfg)
 	}
+	// openAndroidHost refuses HideOnClose too, where a Linux test reaches it.
+	// This copy stays beside it: it is published, and no refusal is removed.
+	if err := refuseHideOnClose(cfg, "Android"); err != nil {
+		return nil, err
+	}
 	return openAndroidHost(cfg)
 }
