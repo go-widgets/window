@@ -30,6 +30,9 @@ var errNoAndroidFont = errors.New("window: the Android host hands no font file o
 
 // openAndroidHost dials the host application that spawned the process.
 func openAndroidHost(cfg Config) (Backend, error) {
+	if err := refuseHideOnClose(cfg, "Android"); err != nil {
+		return nil, err
+	}
 	theme := cfg.Theme
 	if theme == nil {
 		theme = toolkit.DefaultDark()

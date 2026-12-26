@@ -31,8 +31,5 @@ func Open(cfg Config) (Backend, error) {
 	if os.Getenv(android.EnvSocket) == "" {
 		return openDisplayServer(cfg)
 	}
-	if err := refuseHideOnClose(cfg, "Android"); err != nil {
-		return nil, err
-	}
 	return openAndroidHost(cfg)
 }

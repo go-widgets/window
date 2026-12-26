@@ -179,3 +179,44 @@ func TestOpenAndroidHostWithoutAHost(t *testing.T) {
 		t.Errorf("no host: %v, %v", b, err)
 	}
 }
+
+// HideOnClose is refused before the host is dialled: the first connection the
+// socket sees is the one the test makes afterwards.
+func TestOpenAndroidHostRefusesHideOnCloseWithoutDialling(t *testing.T) {
+	name := fmt.Sprintf("gw-window-test-%d-%s", os.Getpid(), t.Name())
+	ln, err := net.ListenUnix("unix", &net.UnixAddr{Name: "@" + name, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	t.Setenv(android.EnvSocket, name)
+	first := make(chan string, 1)
+	go func() {
+		// Closing at once makes a dial that should not happen fail, not hang.
+		for {
+			conn, err := ln.AcceptUnix()
+			if err != nil {
+				return
+			}
+			select {
+			case first <- conn.RemoteAddr().String():
+			default:
+			}
+			conn.Close()
+		}
+	}()
+
+	if b, err := openAndroidHost(Config{HideOnClose: true}); !errors.Is(err, ErrNotSupported) || b != nil {
+		t.Errorf("HideOnClose: %v, %v", b, err)
+	}
+
+	sentinel := "@" + name + "-sentinel"
+	conn, err := net.DialUnix("unix", &net.UnixAddr{Name: sentinel, Net: "unix"}, &net.UnixAddr{Name: "@" + name, Net: "unix"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if got := <-first; got != sentinel {
+		t.Errorf("the host was dialled: the first connection is %q, want %q", got, sentinel)
+	}
+}
